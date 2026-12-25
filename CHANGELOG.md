@@ -5,8 +5,18 @@ All notable application releases are listed here. Git tags using the same
 
 ## [Unreleased]
 
+### Security
+
+- **Project files on Apache**: the root `.htaccess` now sends every request to `public/`. With the document root set to the project folder, `.env`, the SQLite database and `.git` were served as plain files.
+- **Error details**: with `APP_DEBUG=false`, JSON errors, the POS API and the payment webhooks no longer return exception messages (SQL, file paths). The details stay in the log.
+- **Payment webhooks**: Midtrans calls are refused while the server key is empty, an amount below the total no longer marks an order as paid, and the order row is locked during the update.
+- **Public invoices**: invoice, PDF and payment links open only with the token of that transaction. A migration gives a token to transactions created without one, and CRM invoice messages now contain it.
+- **Kassa**: the owner can switch off product editing, stocktaking and purchase prices for each seller. Wrong PINs entered by strangers no longer lock employees out of their own phones. A login lasts 90 days at most and ends when the PIN or role changes. Fonts and the barcode decoder are served locally, and a CSP blocks other hosts.
+- **Kassa mobile wrappers 1.1**: the camera, the native bridge and in-app navigation are limited to the kassa page. Phones with version 1.0 need the new build.
+
 ### Added
 
+- Kassa: the owner sees product edits (who, when, old and new values) in the journal.
 - `manager` role and `manager@gmail.com` demo account (scoped to outlets MAL + TKB) to demonstrate multi-outlet RBAC without super-admin privileges.
 - `docs/demo-data.md` — single reference for the demo dataset, credentials, reset steps, and production-safety guidance. Linked from `README.md`, `docs/README.md`, and `docs/getting-started.md`.
 - Demo seeder now seeds the full settings surface: store NPWP/NIB, default tax rate, printer, WhatsApp, discount-approval thresholds, and loyalty earn/redeem + tier thresholds.
@@ -16,6 +26,14 @@ All notable application releases are listed here. Git tags using the same
 - **Email verification disabled**: `User` no longer implements `MustVerifyEmail`; the `verified` middleware, verification routes/controllers, and `Auth/VerifyEmail` page are removed. The setup wizard and public registration now land users directly on the dashboard. `markEmailAsVerified()` remains available via the retained trait for seeders/tests.
 - `DineInSettingsSeeder` now sets `dine_in_pay_online_enabled = 0` to match the enforced behavior (only `pay_at_counter` is accepted).
 - `seed:demo` and `DemoSeeder` output now lists all three demo accounts with role and outlet scope.
+- Kassa: `docs/kassa-sklad.md` has new update steps (maintenance mode, file ownership, PHP-FPM reload) and nginx headers. Existing servers need the headers added by hand.
+
+### Fixed
+
+- Kassa: receipt keys (`client_uuid`) are unique within a store, so a receipt can no longer collide with one from another store.
+- Kassa: the journal loads page by page past 200 entries, and its search ignores the case of Cyrillic letters.
+- Kassa: forecasts subtract returned units, and an income keeps lines with different purchase prices apart.
+- Kassa: offline receipts with products the store never had are rejected, clearing the store also drops its unsent receipts, and dates follow the store's time zone instead of the phone's.
 
 ## [v3.0.3] - 2026-09-27
 
