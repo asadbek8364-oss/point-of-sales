@@ -1,13 +1,17 @@
+# Правильная настройка Apache — DocumentRoot на папку public/. Этот файл — страховка для хостингов,
+# где корень сайта стоит на самом проекте: рядом лежат .env, база SQLite, .git, storage и vendor.
+# Поэтому в public/ уходит каждый запрос, даже если такой файл есть в корне проекта.
+# Не добавляйте сюда условия !-f и !-d: с ними Apache отдаёт эти файлы всем желающим.
+
 <IfModule mod_rewrite.c>
-Options +FollowSymLinks
-RewriteEngine On
+    Options +FollowSymLinks -Indexes
+    RewriteEngine On
 
-RewriteCond %{REQUEST_URI} !^/public/
+    RewriteRule ^$ public/index.php [L]
+    RewriteRule ^(?!public/)(.*)$ public/$1 [L]
+</IfModule>
 
-RewriteCond %{REQUEST_FILENAME} !-d
-RewriteCond %{REQUEST_FILENAME} !-f
-
-RewriteRule ^(.*)$ /public/$1 
-#RewriteRule ^ index.php [L]
-RewriteRule ^(/)?$ public/index.php [L] 
+# Без mod_rewrite закрыть файлы нечем, а Laravel всё равно не работает.
+<IfModule !mod_rewrite.c>
+    Require all denied
 </IfModule>

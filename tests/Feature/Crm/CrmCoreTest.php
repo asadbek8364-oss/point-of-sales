@@ -221,12 +221,11 @@ class CrmCoreTest extends TestCase
                 ->where('context_key', 'invoice-share-transaction-'.$transaction->id)
                 ->count()
         );
-        $this->assertSame(
-            1,
-            CustomerCampaignLog::query()
-                ->where('transaction_id', $transaction->id)
-                ->count()
-        );
+        $log = CustomerCampaignLog::query()->where('transaction_id', $transaction->id)->sole();
+        $link = route('transactions.public', ['invoice' => $transaction->invoice, 'token' => $transaction->access_token]);
+        $this->assertStringEndsWith($link, $log->payload['message']);
+        $this->assertStringContainsString(urlencode($link), $log->payload['whatsapp_url']);
+        $this->get($link)->assertOk();
     }
 
     private function createUserWithPermissions(array $permissions): User

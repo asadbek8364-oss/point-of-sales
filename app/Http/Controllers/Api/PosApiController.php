@@ -130,7 +130,7 @@ class PosApiController extends Controller
                 actualCash: (int) $validated['closing_cash'],
                 closeNotes: $validated['notes'] ?? null,
             );
-        } catch (\Throwable $e) {
+        } catch (ValidationException $e) {
             return $this->error($e->getMessage(), 422);
         }
 
@@ -915,7 +915,10 @@ class PosApiController extends Controller
         } catch (\Throwable $e) {
             report($e);
 
-            return ['status' => 'failed', 'reason' => $e->getMessage()];
+            // Only messages meant for people go to the device; SQL and file paths stay in the log.
+            return ['status' => 'failed', 'reason' => $e instanceof ValidationException || $e instanceof HttpException
+                ? $e->getMessage()
+                : 'Gagal sinkronisasi: terjadi kesalahan di server.'];
         }
     }
 

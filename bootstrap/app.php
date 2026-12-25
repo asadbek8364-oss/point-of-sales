@@ -12,6 +12,7 @@ use App\Http\Middleware\HandleInertiaRequests;
 use App\Http\Middleware\SecureHeaders;
 use App\Http\Middleware\SetLocale;
 use Illuminate\Auth\AuthenticationException;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -90,12 +91,16 @@ return Application::configure(basePath: dirname(__DIR__))
             };
 
             if ($request->expectsJson()) {
-                $message = $exception instanceof UnauthorizedException
-                    ? __('Anda tidak memiliki izin untuk mengakses halaman tersebut.')
-                    : ($exception->getMessage() ?: Response::$statusTexts[$status] ?? 'Server Error');
+                $message = match (true) {
+                    $exception instanceof UnauthorizedException => __('Anda tidak memiliki izin untuk mengakses halaman tersebut.'),
+                    // Internal errors carry SQL, file paths and class names: they belong in the log, not in the response.
+                    ! config('app.debug') && (! $exception instanceof HttpExceptionInterface
+                        || $exception->getPrevious() instanceof ModelNotFoundException) => '',
+                    default => $exception->getMessage(),
+                };
 
                 return response()->json([
-                    'message' => $message,
+                    'message' => $message ?: Response::$statusTexts[$status] ?? 'Server Error',
                 ], $status);
             }
 

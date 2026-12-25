@@ -75,6 +75,12 @@ class Transaction extends Model
         'discount_approved_at' => 'datetime',
     ];
 
+    /** A public link opens only with this transaction's own token: "no token" never matches "no token". */
+    public function opensWithToken(mixed $token): bool
+    {
+        return is_string($token) && filled($this->access_token) && hash_equals($this->access_token, $token);
+    }
+
     public function details()
     {
         return $this->hasMany(TransactionDetail::class);

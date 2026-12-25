@@ -14,9 +14,9 @@ class PublicPortalController extends Controller
     public function showTransaction(Request $request, $invoice)
     {
         $transaction = Transaction::where('invoice', $invoice)
-            ->where('access_token', $request->token)
             ->with(['details.product', 'customer', 'receivable', 'cashier:id,name'])
             ->firstOrFail();
+        abort_unless($transaction->opensWithToken($request->token), 404);
 
         return Inertia::render('Public/TransactionDetail', [
             'transaction' => [
@@ -53,7 +53,7 @@ class PublicPortalController extends Controller
     public function payReceivable(Request $request, Receivable $receivable)
     {
         $transaction = $receivable->transaction()->with('warehouse.outlet')->firstOrFail();
-        abort_if($transaction->access_token !== $request->token, 403);
+        abort_unless($transaction->opensWithToken($request->token), 403);
 
         $paymentGateway = app(PaymentGatewayManager::class);
         $paymentSetting = PaymentSetting::forOutlet($transaction->warehouse?->outlet);

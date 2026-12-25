@@ -219,6 +219,9 @@ class CrmAutomationService
             ]
         );
 
+        $message = 'Invoice '.$transaction->invoice.': '
+            .route('transactions.public', ['invoice' => $transaction->invoice, 'token' => $transaction->access_token]);
+
         $campaign->logs()->updateOrCreate(
             [
                 'transaction_id' => $transaction->id,
@@ -228,8 +231,8 @@ class CrmAutomationService
                 'channel' => CustomerCampaign::CHANNEL_WHATSAPP_LINK,
                 'status' => CustomerCampaignLog::STATUS_READY_TO_SEND,
                 'payload' => [
-                    'message' => 'Invoice '.$transaction->invoice.': '.route('transactions.public', $transaction->invoice, true),
-                    'whatsapp_url' => 'https://wa.me/?text='.urlencode('Invoice '.$transaction->invoice.': '.route('transactions.public', $transaction->invoice, true)),
+                    'message' => $message,
+                    'whatsapp_url' => 'https://wa.me/?text='.urlencode($message),
                     'invoice' => $transaction->invoice,
                 ],
             ]

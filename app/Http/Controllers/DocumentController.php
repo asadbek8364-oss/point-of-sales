@@ -49,7 +49,10 @@ class DocumentController extends Controller
                 $localPath = public_path($logo);
             }
 
-            if ($localPath && file_exists($localPath)) {
+            // Only files from the public uploads: "/storage/../../.env" must not end up in a PDF.
+            $uploads = realpath(storage_path('app/public'));
+            $localPath = $localPath ? realpath($localPath) : false;
+            if ($uploads && $localPath && is_file($localPath) && str_starts_with($localPath, $uploads.DIRECTORY_SEPARATOR)) {
                 $logoData = 'data:image/png;base64,'.base64_encode(file_get_contents($localPath));
             }
         }
@@ -100,8 +103,8 @@ class DocumentController extends Controller
 
         $transaction = Transaction::with(['details.product', 'cashier', 'customer', 'warehouse.outlet'])
             ->where('invoice', $invoice)
-            ->where('access_token', $request->query('token'))
             ->firstOrFail();
+        abort_unless($transaction->opensWithToken($request->query('token')), 404);
 
         $pdf = Pdf::loadView('pdf.invoice', [
             'transaction' => $transaction,

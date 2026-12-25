@@ -10,7 +10,7 @@ use App\Models\User;
 use App\Models\Warehouse;
 use App\Services\Payments\PaymentGatewayManager;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Str;
+use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 class PublicPortalPaymentTest extends TestCase
@@ -82,5 +82,33 @@ class PublicPortalPaymentTest extends TestCase
         ]));
 
         $response->assertRedirect('https://payments.test/portal');
+    }
+
+    public function test_receivable_of_a_transaction_without_a_token_cannot_be_paid_publicly(): void
+    {
+        $transaction = Transaction::create([
+            'cashier_id' => User::factory()->create()->id,
+            'invoice' => 'INV-PORTAL-OLD',
+            'cash' => 0,
+            'change' => 0,
+            'discount' => 0,
+            'grand_total' => 25000,
+            'payment_method' => 'pay_later',
+            'payment_status' => 'unpaid',
+        ]);
+        DB::table('transactions')->where('id', $transaction->id)->update(['access_token' => null]);
+        $receivable = Receivable::create([
+            'transaction_id' => $transaction->id,
+            'invoice' => 'INV-PORTAL-OLD',
+            'due_date' => now()->addDays(3),
+            'total' => 25000,
+            'paid' => 0,
+            'status' => 'unpaid',
+        ]);
+        $this->mock(PaymentGatewayManager::class)->shouldNotReceive('createPayment');
+
+        foreach ([[], ['token' => ''], ['token' => ['x']]] as $query) {
+            $this->post(route('portal.receivable.pay', ['receivable' => $receivable] + $query))->assertForbidden();
+        }
     }
 }
