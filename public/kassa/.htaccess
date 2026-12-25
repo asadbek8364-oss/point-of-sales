@@ -1,0 +1,10 @@
+# Заголовки «Кассы и склада» для Apache. Для nginx то же самое — в примере конфига, docs/kassa-sklad.md.
+<IfModule mod_headers.c>
+    # Кассу нельзя показать внутри чужого сайта. Откуда странице брать скрипты и данные, задаёт она сама (index.html).
+    Header always set X-Frame-Options "DENY"
+    Header always set Content-Security-Policy "frame-ancestors 'none'"
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set Referrer-Policy "same-origin"
+    # Телефон каждый раз сверяет файлы с сервером: после обновления старые и новые не смешиваются.
+    Header set Cache-Control "no-cache"
+</IfModule>
