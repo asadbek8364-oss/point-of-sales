@@ -88,8 +88,11 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
     }
 
+    /// Страница самой кассы: на том же сервере могут жить другие сайты, им мост и камера не положены.
     private func isKassa(_ url: URL?) -> Bool {
-        url?.scheme == "https" && url?.host == home.host
+        guard let url, url.scheme == "https", url.host == home.host, (url.port ?? 443) == (home.port ?? 443) else { return false }
+        let folder = home.path.hasSuffix("/") ? home.path : home.path + "/" // URL.path отбрасывает «/» в конце
+        return (url.path + "/").hasPrefix(folder)
     }
 
     private func showOffline(_ message: String = OfflineView.defaultMessage) {
@@ -125,12 +128,13 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
         guard let url = navigationAction.request.url else { return decisionHandler(.cancel) }
-        if isKassa(url) || ["about", "blob", "data"].contains(url.scheme ?? "") {
-            return decisionHandler(.allow)
-        }
-        // Другие сайты, телефон, почта — в системные приложения, не внутри кассы.
+        if isKassa(url) { return decisionHandler(.allow) }
         decisionHandler(.cancel)
-        UIApplication.shared.open(url)
+        // Сайты, телефон, почта — в системные приложения, не внутри кассы. Остальные схемы (чужие приложения)
+        // и переходы из фреймов не открываем вовсе.
+        if navigationAction.targetFrame?.isMainFrame ?? true, ["https", "tel", "mailto"].contains(url.scheme ?? "") {
+            UIApplication.shared.open(url)
+        }
     }
 
     func webView(
@@ -183,32 +187,25 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         type: WKMediaCaptureType,
         decisionHandler: @escaping (WKPermissionDecision) -> Void
     ) {
-        decisionHandler(origin.host == home.host && type == .camera ? .grant : .deny)
+        decisionHandler(type == .camera && frame.isMainFrame && isKassa(webView.url) ? .grant : .deny)
     }
 
-    func webView(
-        _ webView: WKWebView,
-        runJavaScriptAlertPanelWithMessage message: String,
-        initiatedByFrame frame: WKFrameInfo,
-        completionHandler: @escaping () -> Void
-    ) {
-        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
-        present(alert, animated: true)
-    }
+    // alert() и confirm() касса не вызывает — у неё свои окна. Обработчиков для них здесь нет намеренно: WebKit
+    // отвечает странице сам, а окно, которое не удалось показать поверх камеры, роняло бы приложение.
 
     // MARK: - WKScriptMessageHandler — мост для страницы (см. NATIVE в public/kassa/app.js)
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame,
-              message.frameInfo.securityOrigin.host == home.host,
+              isKassa(webView.url),
               let body = message.body as? [String: Any],
               let action = body["action"] as? String else { return }
         switch action {
         case "openSettings":
             if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
         case "saveQueue":
-            queueBackup.save(body["queue"] as? String ?? "[]")
+            guard let queue = body["queue"] as? String else { return }
+            queueBackup.save(queue)
             installQueueScript(into: controller) // следующая загрузка страницы получит свежую копию
         default:
             break
@@ -218,6 +215,9 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
 
 /// Копия очереди офлайн-чеков в файле приложения (запись атомарная).
 struct QueueBackup {
+    /// Столько вмещает localStorage, где страница держит саму очередь: настоящая очередь всегда меньше.
+    private static let maxBytes = 5_000_000
+
     private var url: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return dir.appendingPathComponent("kassa-offline-queue.json")
@@ -228,6 +228,7 @@ struct QueueBackup {
     }
 
     func save(_ json: String) {
+        guard json.utf8.count <= Self.maxBytes else { return } // прежняя копия полезнее, чем приложение, которое не запустится
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? Data(json.utf8).write(to: url, options: .atomic)
     }

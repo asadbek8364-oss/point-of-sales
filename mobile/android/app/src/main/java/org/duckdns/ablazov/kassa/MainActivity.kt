@@ -125,7 +125,7 @@ class MainActivity : ComponentActivity() {
             userAgentString = "$userAgentString KassaSklad-Android/${BuildConfig.VERSION_NAME}"
         }
         CookieManager.getInstance().setAcceptCookie(true)
-        // Мост доступен только странице кассы: переходы на другие сайты открываются в браузере (см. shouldOverrideUrlLoading).
+        // Мост доступен только странице кассы: другие сайты и другие разделы этого сервера здесь не открываются (см. isKassa).
         web.addJavascriptInterface(Bridge(), "KassaAndroid")
         web.webViewClient = Client()
         web.webChromeClient = Chrome()
@@ -182,7 +182,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun isKassa(url: Uri?): Boolean = url != null && url.scheme == "https" && url.host == home.host
+    private fun isServer(url: Uri?): Boolean = url != null && url.scheme == "https" && url.authority == home.authority
+
+    /** Страница самой кассы: на том же сервере могут жить другие сайты, им мост и камера не положены. */
+    private fun isKassa(url: Uri?): Boolean = url != null && isServer(url) && url.path.orEmpty().startsWith(home.path ?: "/")
 
     private fun showOffline(message: String) {
         loadFailed = true
@@ -237,10 +240,13 @@ class MainActivity : ComponentActivity() {
     private inner class Client : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             if (isKassa(request.url)) return false
-            // Другие сайты, телефон, почта — в системные приложения, не внутри кассы.
-            try {
-                startActivity(Intent(Intent.ACTION_VIEW, request.url))
-            } catch (_: ActivityNotFoundException) {
+            // Сайты, телефон, почта — в системные приложения, не внутри кассы. Остальные схемы (intent:, file:, чужие
+            // приложения) и переходы из фреймов не открываем вовсе.
+            if (request.isForMainFrame && request.url.scheme in EXTERNAL_SCHEMES) {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, request.url))
+                } catch (_: ActivityNotFoundException) {
+                }
             }
             return true
         }
@@ -272,7 +278,7 @@ class MainActivity : ComponentActivity() {
     private inner class Chrome : WebChromeClient() {
         override fun onPermissionRequest(request: PermissionRequest) {
             val wantsCamera = PermissionRequest.RESOURCE_VIDEO_CAPTURE in request.resources
-            if (!wantsCamera || !isKassa(request.origin)) {
+            if (!wantsCamera || !isServer(request.origin) || !isKassa(web.url?.toUri())) {
                 request.deny()
                 return
             }
@@ -326,6 +332,7 @@ class MainActivity : ComponentActivity() {
         /** Копия очереди офлайн-чеков; commit() пишет на диск сразу, до возврата в страницу. */
         @JavascriptInterface
         fun saveQueue(json: String) {
+            if (json.length > MAX_QUEUE) return // прежняя копия полезнее, чем приложение, которому не хватит памяти на запуск
             prefs.edit(commit = true) { putString(KEY_QUEUE, json) }
         }
 
@@ -335,5 +342,9 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val KEY_QUEUE = "offline_queue"
+
+        /** Столько символов вмещает localStorage, где страница держит саму очередь: настоящая очередь всегда меньше. */
+        const val MAX_QUEUE = 5_000_000
+        val EXTERNAL_SCHEMES = setOf("https", "tel", "mailto")
     }
 }
