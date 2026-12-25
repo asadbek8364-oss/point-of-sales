@@ -4,7 +4,7 @@ import WebKit
 
 /// «Касса и склад» в приложении: веб-касса с сервера на весь экран, без панелей браузера.
 ///
-/// - Камера: getUserMedia страницы (сканер) разрешается для домена кассы; системный запрос — по NSCameraUsageDescription.
+/// - Камера: getUserMedia (сканер) разрешается только странице кассы; системный запрос — по NSCameraUsageDescription.
 ///   `<input type=file capture>` (штрих-код по фото) WKWebView открывает сам.
 /// - Офлайн: домен кассы — App-Bound Domain (WKAppBoundDomains), только так WKWebView включает Service Worker,
 ///   и оболочка кассы открывается без сети. Чеки без связи копятся в localStorage; копию очереди страница
