@@ -78,6 +78,13 @@ php artisan seed:demo                    # regenerate full demo dataset (truncat
 php artisan kassa:demo --force           # «Касса и склад» two demo shops (PIN owner 1111, sellers 2222–4444, branch 5555); only with KASSA_DEMO_ENABLED=true and APP_ENV≠production, otherwise the command does not exist
 php artisan db:seed --class=DemoSeeder --force # explicit full demo dataset (never use on production)
 
+# Cloudflare version (separate project in worker/, Node 22.19+)
+cd worker
+npm install
+npm test                                  # API tests in workerd with local D1, no Cloudflare account needed
+npm run parity                            # same requests to Laravel and the Worker, answers compared (needs composer install in the root)
+npm run check                             # dry-run build; `npm run deploy` publishes to the user's Cloudflare account
+
 # Formatting
 vendor/bin/pint
 
@@ -95,6 +102,7 @@ Production must trigger `php artisan schedule:run` every minute for the schedule
 - **Layouts**: `POSLayout.jsx` (POS), `DashboardLayout.jsx` (admin), `AuthenticatedLayout.jsx` (profile), `GuestLayout.jsx` (auth), `PublicLayout.jsx` (public dine-in)
 - **Routes**: `routes/web.php` (~50+ dashboard routes), `routes/api.php` (webhooks + REST API), `routes/auth.php` (Breeze)
 - **«Касса и склад»** (separate mobile shop app): static client in `public/kassa/`, API `/api/kassa` (PIN login → bearer token via `kassa.auth`, owner-only via `kassa.owner`), models `app/Models/Kassa`, logic `app/Services/Kassa` (all stock/money/report/forecast math server-side), tables `kassa_*`, tests `tests/Feature/Kassa`. Multi-store: every data row has `store_id`, isolated by the `StoreScope` global scope (`BelongsToStore` trait) using `App\Support\Kassa\StoreContext`, set from the token's store in `kassa.auth`; owners are global (`store_id` NULL), sellers belong to one store. Offline sales queue on the device and sync via `POST /api/kassa/sales/sync` (idempotent by `client_uuid`; stock never below zero, shortage recorded — rule in `KassaService::syncOffline`). First run: web setup wizard (store, owner, strong PIN via `App\Rules\KassaPin`; `KASSA_SETUP_CODE` required in production). No demo data unless `KASSA_DEMO_ENABLED=true` outside production. Docs and deploy steps: `docs/kassa-sklad.md`. Tablet layout (≥768px), PWA install and thin native wrappers `mobile/android` (Kotlin WebView, `./gradlew assembleDebug`) and `mobile/ios` (Swift WKWebView, Xcode on a Mac) — `docs/kassa-mobile.md`; wrappers talk to the page via `NATIVE` in `public/kassa/app.js`.
+- **`worker/`** — second, standalone server for the same «Касса и склад» app: plain JavaScript on Cloudflare Workers + D1, same `/api/kassa` contract, no runtime dependencies, own `package.json`. The user installs either Laravel (root) or the Worker, never both. Rules for sales, stock, reports, forecasts and validation exist in both: change them in both and compare with `npm run parity`. Every write to products or documents goes through `change()` in `src/db.js` (optimistic lock on `kassa_stores.rev`); every query filters by `store_id`. The client in `public/kassa/` is shared; `worker/dist/` is a generated copy. Docs: `worker/README.md`.
 - **Inertia shared props**: `HandleInertiaRequests.php` — auth, permissions, notifications (low stock, receivables, payables aging), active shift, store profile, appVersion
 
 ## Middleware

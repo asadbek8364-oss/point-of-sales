@@ -66,6 +66,9 @@
 - iOS — `mobile/ios/KassaSklad/Info.plist`: ключ `KassaURL` и домен в `WKAppBoundDomains` (они должны совпадать,
   иначе WKWebView не откроет страницу).
 
+Если сервер — [версия для Cloudflare](../worker/README.md), впишите её адрес: `https://kassa.<аккаунт>.workers.dev/kassa/`
+или свой домен.
+
 Идентификатор приложения в обоих проектах — `org.duckdns.ablazov.kassa`. Его можно сменить (Android — `applicationId`,
 iOS — `PRODUCT_BUNDLE_IDENTIFIER`) до первой публикации; после публикации в магазине он не меняется.
 
