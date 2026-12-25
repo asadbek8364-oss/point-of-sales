@@ -1,0 +1,5 @@
+# Настройки только для запуска на своём компьютере (`npm run dev`).
+# Скопируйте в .dev.vars — этот файл не попадает в git и не влияет на развёрнутый Worker.
+APP_ENV=local
+KASSA_DEMO_ENABLED=true
+KASSA_SETUP_CODE=
