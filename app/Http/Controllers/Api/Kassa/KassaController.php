@@ -75,6 +75,11 @@ abstract class KassaController extends Controller
         'items.*.price' => 'цена',
         'threshold' => 'порог',
         'dead_days' => 'срок без продаж',
+        'rights' => 'права',
+        'rights.*' => 'права',
+        'q' => 'поиск',
+        'offset' => 'пропустить записей',
+        'limit' => 'записей на странице',
     ];
 
     protected function me(Request $request): Employee

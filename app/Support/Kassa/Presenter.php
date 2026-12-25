@@ -20,9 +20,18 @@ class Presenter
         return ['id' => $s->id, 'name' => $s->name, 'address' => $s->address, 'is_demo' => $s->is_demo];
     }
 
-    public static function employee(?Employee $e): ?array
+    /** Телефон и права сотрудника видят владелец и он сам, коллеги — только имя и роль. */
+    public static function employee(Employee $e, Employee $viewer): array
     {
-        return $e ? ['id' => $e->id, 'name' => $e->name, 'role' => $e->role, 'phone' => $e->phone, 'active' => $e->active] : null;
+        $data = ['id' => $e->id, 'name' => $e->name, 'role' => $e->role, 'active' => $e->active];
+        if ($viewer->isOwner() || $viewer->is($e)) {
+            $data += ['phone' => $e->phone, 'rights' => $e->rights()];
+        }
+        if ($viewer->isOwner()) {
+            $data['login_blocked'] = app(PinGuard::class)->strangersBlocked($e->id);
+        }
+
+        return $data;
     }
 
     private static function who(?Employee $e): ?array
@@ -76,7 +85,7 @@ class Presenter
     }
 
     /**
-     * Расхождение офлайн-чека: при синхронизации на складе не хватило товара
+     * Расхождение офлайн-чека: при синхронизации на складе не хватило товара (и его не вернули)
      * или сумма на устройстве не совпала с ценами сервера.
      */
     public static function saleConflict(Sale $s): bool
@@ -84,9 +93,8 @@ class Presenter
         if (! $s->isOffline()) {
             return false;
         }
-        $short = $s->shortage_units ?? ($s->relationLoaded('items') ? $s->items->sum('shortage') : $s->items()->sum('shortage'));
 
-        return (int) $short > 0 || ($s->client_total !== null && $s->client_total !== $s->total);
+        return $s->openShortage() > 0 || ($s->client_total !== null && $s->client_total !== $s->total);
     }
 
     public static function sale(Sale $s): array
@@ -110,7 +118,7 @@ class Presenter
                     'sum' => $i->qty * $i->price,
                     'returned' => $returned,
                     'returnable' => $i->qty - $returned,
-                    'shortage' => $i->shortage,
+                    'shortage' => $i->openShortage(),
                 ];
             })->values()->all(),
             'refunds' => $s->refunds->sortBy('id')->map(fn (Refund $r) => [

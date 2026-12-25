@@ -5,9 +5,11 @@ namespace App\Http\Controllers\Api\Kassa;
 use App\Models\Kassa\Employee;
 use App\Rules\KassaPin;
 use App\Services\Kassa\KassaReportService;
+use App\Support\Kassa\PinGuard;
 use App\Support\Kassa\Presenter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -15,14 +17,14 @@ class EmployeeController extends KassaController
 {
     public function __construct(private readonly KassaReportService $reports) {}
 
-    public function index(): JsonResponse
+    public function index(Request $request): JsonResponse
     {
-        return response()->json(['employees' => $this->reports->employees()]);
+        return response()->json(['employees' => $this->reports->employees($this->me($request))]);
     }
 
-    public function show(Employee $employee): JsonResponse
+    public function show(Request $request, Employee $employee): JsonResponse
     {
-        return response()->json($this->reports->employeeDetail($employee));
+        return response()->json($this->reports->employeeDetail($employee, $this->me($request)));
     }
 
     public function store(Request $request): JsonResponse
@@ -30,18 +32,33 @@ class EmployeeController extends KassaController
         $data = $this->check($request, $this->rules(pinRequired: true));
         $employee = Employee::create($this->clean($data) + ['active' => true]);
 
-        return response()->json(['employee' => Presenter::employee($employee)], 201);
+        return response()->json(['employee' => Presenter::employee($employee, $this->me($request))], 201);
     }
 
-    public function update(Request $request, Employee $employee): JsonResponse
+    /** После смены PIN или роли входы сотрудника закрываются; кто меняет PIN себе, остаётся в кассе на этом устройстве. */
+    public function update(Request $request, Employee $employee, PinGuard $guard): JsonResponse
     {
+        $me = $this->me($request);
         $data = $this->clean($this->check($request, $this->rules(pinRequired: false)));
-        if ($employee->isOwner() && $data['role'] !== 'owner' && $this->isLastOwner($employee)) {
+        $newRole = $data['role'] !== $employee->role;
+        if ($newRole && $employee->isOwner() && $this->isLastOwner($employee)) {
             throw ValidationException::withMessages(['role' => 'В магазине должен остаться хотя бы один владелец']);
         }
-        $employee->update($data);
+        if ($newRole && $employee->is($me)) {
+            throw ValidationException::withMessages(['role' => 'Нельзя сменить роль самому себе — это может сделать другой владелец']);
+        }
 
-        return response()->json(['employee' => Presenter::employee($employee)]);
+        DB::transaction(function () use ($request, $employee, $data, $newRole) {
+            $employee->update($data);
+            if ($newRole || isset($data['pin'])) {
+                $employee->tokens()->whereKeyNot($request->attributes->get('kassa_token')->id)->delete();
+            }
+        });
+        if (isset($data['pin'])) {
+            $guard->reset($employee->id);
+        }
+
+        return response()->json(['employee' => Presenter::employee($employee, $me)]);
     }
 
     /** Отключить или вернуть сотрудника. Отключение сразу закрывает его входы. */
@@ -50,7 +67,7 @@ class EmployeeController extends KassaController
         if ($employee->active && $employee->isOwner() && $this->isLastOwner($employee)) {
             throw ValidationException::withMessages(['employee_id' => 'Нельзя отключить единственного владельца']);
         }
-        if ($employee->id === $this->me($request)->id) {
+        if ($employee->is($this->me($request))) {
             throw ValidationException::withMessages(['employee_id' => 'Нельзя отключить самого себя']);
         }
         $employee->update(['active' => ! $employee->active]);
@@ -58,7 +75,7 @@ class EmployeeController extends KassaController
             $employee->tokens()->delete();
         }
 
-        return response()->json(['employee' => Presenter::employee($employee)]);
+        return response()->json(['employee' => Presenter::employee($employee, $this->me($request))]);
     }
 
     private function rules(bool $pinRequired): array
@@ -68,6 +85,8 @@ class EmployeeController extends KassaController
             'role' => ['required', Rule::in(Employee::ROLES)],
             'phone' => 'nullable|string|max:20',
             'pin' => [$pinRequired ? 'required' : 'nullable', new KassaPin],
+            'rights' => 'nullable|array:'.implode(',', Employee::RIGHTS),
+            'rights.*' => 'boolean',
         ];
     }
 
@@ -79,6 +98,10 @@ class EmployeeController extends KassaController
         if (empty($data['pin'])) {
             unset($data['pin']);
         }
+        foreach ($data['rights'] ?? [] as $right => $allowed) {
+            $data["can_{$right}"] = (bool) $allowed;
+        }
+        unset($data['rights']);
 
         return $data;
     }

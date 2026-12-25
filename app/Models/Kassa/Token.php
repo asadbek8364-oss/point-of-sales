@@ -2,6 +2,7 @@
 
 namespace App\Models\Kassa;
 
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Str;
 
@@ -9,6 +10,8 @@ use Illuminate\Support\Str;
 class Token extends Model
 {
     public const TTL_DAYS = 30;
+
+    public const MAX_DAYS = 90;
 
     protected $table = 'kassa_tokens';
 
@@ -26,19 +29,33 @@ class Token extends Model
         return $this->belongsTo(Employee::class, 'employee_id')->withoutGlobalScopes();
     }
 
-    /** Создаёт токен и возвращает его открытое значение (в базе хранится только хеш). */
-    public static function issue(Employee $employee, Store $store): string
+    /**
+     * Новый вход: [запись, открытое значение токена] — в базе хранится только хеш.
+     * Заодно убирает просроченные входы: планировщик задач для кассы не нужен.
+     *
+     * @return array{0: self, 1: string}
+     */
+    public static function issue(Employee $employee, Store $store): array
     {
+        static::query()->where('expires_at', '<=', now())->delete();
+
         $plain = Str::random(48);
-        static::create([
+        $token = static::create([
             'employee_id' => $employee->id,
             'store_id' => $store->id,
             'token_hash' => hash('sha256', $plain),
             'last_used_at' => now(),
-            'expires_at' => now()->addDays(config('kassa.token_ttl_days', self::TTL_DAYS)),
+            'expires_at' => static::expiry(now()),
         ]);
 
-        return $plain;
+        return [$token, $plain];
+    }
+
+    /** До какого времени действует вход: продлевается при активности, но не дольше предельного срока со дня входа. */
+    public static function expiry(CarbonInterface $issuedAt): CarbonInterface
+    {
+        return now()->addDays(config('kassa.token_ttl_days', self::TTL_DAYS))
+            ->min($issuedAt->copy()->addDays(config('kassa.token_max_days', self::MAX_DAYS)));
     }
 
     public static function findValid(string $plain): ?self

@@ -120,6 +120,7 @@ class KassaOfflineSyncTest extends TestCase
 
     public function test_stock_conflict_sale_is_accepted_stock_stops_at_zero_and_shortage_is_recorded(): void
     {
+        $this->travelTo(CarbonImmutable::parse('2026-11-03 15:00:00', Clock::tz())); // сразу после полуночи чек «полчаса назад» был бы вчерашним
         $p = $this->makeProduct(['name' => 'Стекло', 'sell_price' => 39000, 'stock' => 1]);
         $other = $this->makeProduct(['stock' => 4]);
         $this->loginAs($this->seller, '2846');
@@ -174,18 +175,100 @@ class KassaOfflineSyncTest extends TestCase
             ->assertJsonPath('results.0.sale.conflict', true);
     }
 
-    public function test_product_deleted_while_offline_is_recorded_by_device_name_and_price(): void
+    public function test_product_deleted_while_offline_is_recorded_at_its_last_catalog_price(): void
     {
-        $p = $this->makeProduct(['name' => 'Попсокет', 'sell_price' => 29000, 'stock' => 3]);
-        $sale = $this->offline([$this->line($p, 2)]);
-        $p->delete();
+        $p = $this->makeProduct(['name' => 'Попсокет', 'buy_price' => 9000, 'sell_price' => 29000, 'stock' => 3]);
+        $this->loginAs($this->owner, '5728');
+        $this->deleteJson("/api/kassa/products/{$p->id}")->assertOk();
 
         $this->loginAs($this->seller, '2846');
-        $this->sync($sale)->assertOk()->assertJsonPath('results.0.status', 'created')->assertJsonPath('results.0.sale.total', 58000);
+        // название и цену, которые прислало устройство, сервер не берёт
+        $this->sync($this->offline([['product_id' => $p->id, 'qty' => 2, 'name' => 'Что угодно', 'price' => 5000000]]))->assertOk()
+            ->assertJsonPath('results.0.status', 'created')
+            ->assertJsonPath('results.0.sale.total', 58000)
+            ->assertJsonPath('results.0.sale.client_total', 10000000)
+            ->assertJsonPath('results.0.sale.conflict', true);
         $item = SaleItem::firstOrFail();
         $this->assertNull($item->product_id);
         $this->assertSame('Попсокет', $item->name);
+        $this->assertSame(9000, $item->cost);
         $this->assertSame(2, $item->shortage);
+    }
+
+    public function test_product_that_never_was_in_the_store_is_rejected_and_other_receipts_go_through(): void
+    {
+        $p = $this->makeProduct(['stock' => 10]);
+        $foreign = $this->makeProduct(['name' => 'Чужой товар', 'stock' => 4], Store::create(['name' => 'Другой']));
+        $this->loginAs($this->seller, '2846');
+
+        $this->sync(
+            $this->offline([['product_id' => 999999, 'qty' => 1, 'name' => 'Выдумка', 'price' => 90000000]]),
+            $this->offline([$this->line($p, 1), $this->line($foreign, 1)]),
+            $this->offline([$this->line($p, 1)]),
+        )->assertOk()
+            ->assertJsonPath('results.0.status', 'rejected')
+            ->assertJsonPath('results.0.message', 'Не нашли товар «Выдумка» в этом магазине. Чек не проведён — покажите его владельцу')
+            ->assertJsonPath('results.1.status', 'rejected')
+            ->assertJsonPath('results.2.status', 'created')
+            ->assertJsonPath('results.2.sale.number', 1001); // отклонённые чеки номер не заняли
+        $this->assertSame(1, Sale::count());
+        $this->assertSame(9, $p->fresh()->stock);
+    }
+
+    public function test_receipt_keys_of_different_stores_do_not_collide(): void
+    {
+        $uuid = (string) Str::uuid();
+        $p = $this->makeProduct(['name' => 'Стекло', 'stock' => 10]);
+        $this->loginAs($this->seller, '2846');
+        $this->postJson('/api/kassa/sales', ['items' => [['product_id' => $p->id, 'qty' => 4]], 'payment' => 'cash', 'customer' => 'Нигора', 'client_uuid' => $uuid])->assertCreated();
+
+        $other = Store::create(['name' => 'Чиланзар']);
+        $madina = $this->inStore($other, fn () => Employee::create(['name' => 'Мадина', 'role' => 'seller', 'pin' => '3957']));
+        $q = $this->makeProduct(['stock' => 10], $other);
+        $this->loginAs($madina, '3957');
+
+        // чек с таким же ключом — новый чек своего магазина, а не чужой с суммой и покупателем
+        $this->sync($this->offline([$this->line($q, 1)], ['client_uuid' => $uuid, 'store_id' => $other->id]))->assertOk()
+            ->assertJsonPath('results.0.status', 'created')
+            ->assertJsonPath('results.0.sale.customer', null)
+            ->assertJsonPath('results.0.sale.total', 25000);
+        $this->postJson('/api/kassa/sales', ['items' => [['product_id' => $q->id, 'qty' => 1]], 'payment' => 'card', 'client_uuid' => $uuid])
+            ->assertOk()->assertJsonPath('replay', true)->assertJsonPath('sale.total', 25000);
+        $this->assertSame(2, Sale::withoutGlobalScopes()->where('client_uuid', $uuid)->count());
+    }
+
+    public function test_online_sale_with_a_key_used_in_another_store_is_saved(): void
+    {
+        $uuid = (string) Str::uuid();
+        $other = Store::create(['name' => 'Чиланзар']);
+        $q = $this->makeProduct(['stock' => 10], $other);
+        $this->loginAs($this->owner, '5728', $other);
+        $this->postJson('/api/kassa/sales', ['items' => [['product_id' => $q->id, 'qty' => 1]], 'payment' => 'card', 'client_uuid' => $uuid])->assertCreated();
+
+        $p = $this->makeProduct(['stock' => 10], $this->store);
+        $this->loginAs($this->seller, '2846');
+        $this->postJson('/api/kassa/sales', ['items' => [['product_id' => $p->id, 'qty' => 1]], 'payment' => 'card', 'client_uuid' => $uuid])
+            ->assertCreated()->assertJsonPath('replay', false);
+    }
+
+    public function test_refund_closes_the_shortage_of_an_offline_receipt(): void
+    {
+        $p = $this->makeProduct(['stock' => 2]);
+        $this->loginAs($this->seller, '2846');
+        $id = $this->sync($this->offline([$this->line($p, 5)]))->assertJsonPath('results.0.sale.shortage_units', 3)->json('results.0.sale.id');
+        $item = SaleItem::firstOrFail();
+        $refund = fn (int $qty) => $this->postJson('/api/kassa/returns', ['sale_id' => $id, 'items' => [['sale_item_id' => $item->id, 'qty' => $qty]], 'reason' => 'Передумал'])->assertCreated();
+
+        $refund(2); // вернулись 2 из 5 — они снова на складе, не хватает ещё одной
+        $this->assertSame(2, $p->fresh()->stock);
+        $this->getJson("/api/kassa/sales/{$id}")->assertJsonPath('sale.items.0.shortage', 1)->assertJsonPath('sale.conflict', true);
+
+        $refund(3);
+        $this->assertSame(5, $p->fresh()->stock); // все пять штук физически в магазине
+        $this->getJson("/api/kassa/sales/{$id}")->assertJsonPath('sale.items.0.shortage', 0)->assertJsonPath('sale.conflict', false);
+        $this->getJson('/api/kassa/journal?type=sale')->assertJsonPath('entries.0.conflict', false);
+        $this->getJson('/api/kassa/sales')->assertJsonPath('sales.0.conflict', false);
+        $this->assertSame(3, $item->fresh()->shortage); // сама запись о нехватке не переписывается
     }
 
     public function test_device_clock_in_the_future_or_too_old_falls_back_to_server_time(): void

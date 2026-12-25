@@ -1,3 +1,12 @@
+/* Шрифты лежат рядом с приложением: касса не обращается к чужим серверам и выглядит так же без связи. Лицензия OFL — fonts/OFL.txt. */
+@font-face { font-family: 'Onest'; font-style: normal; font-weight: 100 900; font-display: swap; src: url('fonts/onest-cyrillic-ext.woff2') format('woff2'); unicode-range: U+D, U+20, U+A0, U+492-49D, U+4A0-4A5, U+4AA-4AB, U+4AE-4AF, U+4B2-4B3, U+4B6-4BB, U+4C0-4C2, U+4CF-4D9, U+4DC-4DF, U+4E2-4EB, U+4EE-4F5, U+20B4; }
+@font-face { font-family: 'Onest'; font-style: normal; font-weight: 100 900; font-display: swap; src: url('fonts/onest-cyrillic.woff2') format('woff2'); unicode-range: U+D, U+20, U+A0, U+301, U+401-40C, U+40E-44F, U+451-45C, U+45E-45F, U+490-491, U+4B0-4B1, U+2116; }
+@font-face { font-family: 'Onest'; font-style: normal; font-weight: 100 900; font-display: swap; src: url('fonts/onest-latin.woff2') format('woff2'); unicode-range: U+D, U+20-7E, U+A0-A3, U+A5, U+A7-AB, U+AE-B4, U+B6-FF, U+131, U+152-153, U+2BB-2BC, U+2C6, U+2DA, U+2DC, U+300-301, U+303-304, U+308-309, U+323, U+329, U+2009, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2039-203A, U+2044, U+20AC, U+2122, U+2191, U+2193, U+2212; }
+@font-face { font-family: 'Unbounded'; font-style: normal; font-weight: 200 900; font-display: swap; src: url('fonts/unbounded-cyrillic.woff2') format('woff2'); unicode-range: U+20, U+A0, U+301, U+400-45F, U+490-491, U+2116; }
+@font-face { font-family: 'Unbounded'; font-style: normal; font-weight: 200 900; font-display: swap; src: url('fonts/unbounded-latin.woff2') format('woff2'); unicode-range: U+20-7E, U+A0-B4, U+B6-FF, U+131, U+152-153, U+2BB-2BC, U+2C6, U+2DA, U+2DC, U+300-301, U+303-304, U+308-309, U+323, U+329, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2039-203A, U+2044, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215; }
+@font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 100 800; font-display: swap; src: url('fonts/jetbrains-mono-cyrillic.woff2') format('woff2'); unicode-range: U+D, U+20, U+A0, U+301, U+401-40C, U+40E-44F, U+451-45C, U+45E-45F, U+490-491, U+2116; }
+@font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 100 800; font-display: swap; src: url('fonts/jetbrains-mono-latin.woff2') format('woff2'); unicode-range: U+D, U+20-7E, U+A0-FF, U+131, U+152-153, U+2BC, U+2C6, U+2DA, U+2DC, U+300-301, U+303-304, U+308-309, U+323, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2032-2033, U+2039-203A, U+2044, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF; }
+
 /* Layout: одна колонка телефона (до 560px) — липкая шапка, прокручиваемый экран, нижняя панель вкладок.
    Кобальт и бирюза — цвета ташкентской майолики; синяя «плитка» с восьмиконечной звездой только в карточке выручки. */
 :root {
@@ -354,6 +363,10 @@ input, select, textarea { font: inherit; color: inherit; }
 .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .field-grid > .wide { grid-column: 1 / -1; }
 .hint { font-size: var(--fs-xs); color: var(--fg-3); }
+fieldset { border: 0; margin: 0; padding: 0; }
+.check { display: flex; align-items: center; gap: 12px; min-height: 44px; }
+.check input { flex: none; width: 22px; height: 22px; accent-color: var(--accent); }
+.check span { display: grid; }
 .err { font-size: var(--fs-xs); color: var(--bad); }
 
 .search {
@@ -586,6 +599,7 @@ button.row:active, .row.tap:active { background: var(--surface-2); }
 .row-ico.ret { background: var(--bad-soft); color: var(--bad); }
 .row-ico.inc { background: var(--accent-soft); color: var(--accent-ink); }
 .row-ico.aud { background: var(--teal-soft); color: var(--teal); }
+.row-ico.chg { background: var(--warn-soft); color: var(--warn); }
 .row-main { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .row-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .row-sub { font-size: var(--fs-sm); color: var(--fg-2); display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
@@ -630,6 +644,7 @@ button.row:active, .row.tap:active { background: var(--surface-2); }
 .kv span { font-size: 11px; color: var(--fg-3); }
 .kv b { font-size: var(--fs-sm); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .kv.right { text-align: right; }
+.pcard-meta .kv:last-child { grid-column-end: -1; } /* закупку видят не все: розница остаётся у правого края */
 
 /* ---------- Касса */
 .tiles {
@@ -791,6 +806,7 @@ button.row:active, .row.tap:active { background: var(--surface-2); }
 .kpi b { font-size: var(--fs-xl); font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kpi small { font-size: var(--fs-xs); color: var(--fg-3); }
 .kpi.main { grid-column: 1 / -1; }
+.kpi.wide { grid-column: span 2; } /* рядом нет карточки, которую сотруднику не показываем */
 .kpi.main b { font-size: var(--fs-2xl); }
 
 .chart { display: grid; gap: 6px; }

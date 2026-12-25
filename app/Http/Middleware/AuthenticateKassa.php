@@ -12,7 +12,7 @@ use Symfony\Component\HttpFoundation\Response;
 
 /**
  * Вход в «Кассу и склад» по токену сотрудника (Authorization: Bearer …).
- * Токен продлевается при активности; отключённый сотрудник теряет доступ сразу.
+ * Токен продлевается при активности, но не дольше предельного срока; отключённый сотрудник теряет доступ сразу.
  * Здесь же выбирается магазин запроса: продавец — всегда свой, владелец — тот, на который переключился.
  *
  * AuthenticatesRequests ставит этот middleware раньше подстановки моделей из маршрута (SubstituteBindings),
@@ -45,7 +45,7 @@ class AuthenticateKassa implements AuthenticatesRequests
         }
         if (! $token->last_used_at || $token->last_used_at->lt(now()->subMinute())) {
             $touch['last_used_at'] = now();
-            $touch['expires_at'] = now()->addDays(config('kassa.token_ttl_days', Token::TTL_DAYS));
+            $touch['expires_at'] = Token::expiry($token->created_at);
         }
         if ($touch) {
             $token->forceFill($touch)->save();

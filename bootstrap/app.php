@@ -5,10 +5,12 @@ use App\Http\Middleware\EnforceAbsoluteSessionLifetime;
 use App\Http\Middleware\EnsureActiveCashierShift;
 use App\Http\Middleware\EnsureBotGuard;
 use App\Http\Middleware\EnsureKassaOwner;
+use App\Http\Middleware\EnsureKassaRight;
 use App\Http\Middleware\EnsureNotInstalled;
 use App\Http\Middleware\EnsurePublicRegistrationEnabled;
 use App\Http\Middleware\EnsureRecentPasswordConfirmation;
 use App\Http\Middleware\HandleInertiaRequests;
+use App\Http\Middleware\HideKassaCosts;
 use App\Http\Middleware\SecureHeaders;
 use App\Http\Middleware\SetLocale;
 use Illuminate\Auth\AuthenticationException;
@@ -57,6 +59,8 @@ return Application::configure(basePath: dirname(__DIR__))
             'abilities' => CheckAbilities::class,
             'kassa.auth' => AuthenticateKassa::class,
             'kassa.owner' => EnsureKassaOwner::class,
+            'kassa.may' => EnsureKassaRight::class,
+            'kassa.costs' => HideKassaCosts::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions) {

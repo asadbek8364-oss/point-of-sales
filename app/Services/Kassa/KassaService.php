@@ -8,6 +8,7 @@ use App\Models\Kassa\Employee;
 use App\Models\Kassa\Income;
 use App\Models\Kassa\IncomeItem;
 use App\Models\Kassa\Product;
+use App\Models\Kassa\ProductChange;
 use App\Models\Kassa\Refund;
 use App\Models\Kassa\RefundItem;
 use App\Models\Kassa\Sale;
@@ -29,6 +30,12 @@ class KassaService
 {
     /** Офлайн-чек старше этого срока считается пробитым с неверными часами. */
     public const OFFLINE_MAX_AGE_DAYS = 30;
+
+    /** Предел остатка одного товара — такой же, как у начального остатка и пересчёта. */
+    public const MAX_STOCK = 1_000_000;
+
+    /** Предел суммы документа, сум: числа больше теряют точность в браузере. */
+    public const MAX_TOTAL = 10_000_000_000_000;
 
     /**
      * Продажа: проверяет остатки, считает сумму по розничным ценам из базы, сдачу, списывает товар.
@@ -55,8 +62,8 @@ class KassaService
                     if ($qty > $p->stock) {
                         $this->fail('items', "Недостаточно «{$p->name}»: на складе {$p->stock} шт");
                     }
-                    $total += $qty * $p->sell_price;
-                    $cost += $qty * $p->buy_price;
+                    $total = $this->addLine($total, $qty, $p->sell_price);
+                    $cost = $this->addLine($cost, $qty, $p->buy_price);
                 }
 
                 $change = 0;
@@ -113,30 +120,32 @@ class KassaService
      * Чек, пробитый на устройстве без связи и пришедший позже из очереди.
      *
      * Правило конфликтов по остаткам: такой чек — свершившийся факт (товар у покупателя, деньги в кассе),
-     * поэтому сервер принимает его всегда и не отклоняет из-за остатков:
+     * поэтому сервер не отклоняет его из-за остатков:
      *  - товар списывается, сколько есть, но остаток не уходит ниже нуля; недостающее количество
-     *    записывается в позицию (shortage) — это расхождение, его закрывает приход или инвентаризация;
+     *    записывается в позицию (shortage) — это расхождение, его закрывает инвентаризация;
      *  - цены, себестоимость и итог — по серверу, как у обычного чека; сумма с устройства хранится
      *    в client_total, чтобы расхождение было видно;
-     *  - товар, удалённый из каталога, пока чек ждал отправки, записывается по названию и цене с устройства,
-     *    без списания (вся строка — shortage);
+     *  - товар, удалённый из каталога, пока чек ждал отправки, записывается по ценам на момент удаления
+     *    (их хранит ProductChange), без списания — вся строка в shortage;
+     *  - товар, которого в этом магазине не было, — ошибка: чек отклоняется. Название и цену с устройства
+     *    сервер не принимает, иначе продавец мог бы записать любую сумму на несуществующий товар;
      *  - время продажи — по часам устройства, если оно не в будущем и не старше OFFLINE_MAX_AGE_DAYS дней;
      *  - номер чека выдаётся при синхронизации; повтор того же client_uuid возвращает уже сохранённый чек.
      *
-     * @param  array{client_uuid:string, sold_at:?string, payment:string, customer:?string, received:?int, client_total:?int, items:array<int, array{product_id:int, qty:int, name:?string, price:?int}>}  $data
+     * @param  array{client_uuid:string, sold_at:?string, payment:string, customer:?string, received:?int, client_total:?int, items:array<int, array{product_id:int, qty:int, name:?string}>}  $data
      * @return array{0: Sale, 1: Collection<int, Product>, 2: bool} [чек, изменённые товары, это повтор]
      */
     public function syncOffline(Employee $by, array $data): array
     {
         $uuid = $data['client_uuid'];
-        if ($existing = Sale::withoutGlobalScopes()->where('client_uuid', $uuid)->first()) {
+        if ($existing = Sale::where('client_uuid', $uuid)->first()) {
             return [$existing, collect(), true];
         }
 
         $lines = [];
         foreach ($data['items'] as $l) {
             $id = (int) $l['product_id'];
-            $lines[$id] ??= ['qty' => 0, 'name' => trim((string) ($l['name'] ?? '')), 'price' => (int) ($l['price'] ?? 0)];
+            $lines[$id] ??= ['qty' => 0, 'name' => trim((string) ($l['name'] ?? ''))];
             $lines[$id]['qty'] += (int) $l['qty'];
         }
         $soldAt = $this->offlineTime($data['sold_at'] ?? null);
@@ -145,17 +154,22 @@ class KassaService
             return DB::transaction(function () use ($by, $data, $lines, $soldAt, $uuid) {
                 $store = Store::locked();
                 $products = Product::whereIn('id', array_keys($lines))->lockForUpdate()->get()->keyBy('id');
+                $deleted = ProductChange::where('action', 'delete')
+                    ->whereIn('product_id', array_diff(array_keys($lines), $products->keys()->all()))->get()->keyBy('product_id');
 
                 $rows = [];
                 $total = $cost = 0;
                 foreach ($lines as $id => $l) {
-                    $p = $products->get($id);
-                    $row = $p
-                        ? ['product_id' => $p->id, 'name' => $p->name, 'price' => $p->sell_price, 'cost' => $p->buy_price, 'shortage' => max(0, $l['qty'] - $p->stock)]
-                        : ['product_id' => null, 'name' => mb_substr($l['name'] !== '' ? $l['name'] : 'Удалённый товар', 0, 80), 'price' => $l['price'], 'cost' => 0, 'shortage' => $l['qty']];
+                    if ($p = $products->get($id)) {
+                        $row = ['product_id' => $p->id, 'name' => $p->name, 'price' => $p->sell_price, 'cost' => $p->buy_price, 'shortage' => max(0, $l['qty'] - $p->stock)];
+                    } elseif ($was = $deleted->get($id)) {
+                        $row = ['product_id' => null, 'name' => $was->name, 'price' => $was->changes['sell_price'][0], 'cost' => $was->changes['buy_price'][0], 'shortage' => $l['qty']];
+                    } else {
+                        $this->fail('items', 'Не нашли товар '.($l['name'] !== '' ? "«{$l['name']}»" : "№{$id}").' в этом магазине. Чек не проведён — покажите его владельцу');
+                    }
                     $rows[] = $row + ['qty' => $l['qty']];
-                    $total += $l['qty'] * $row['price'];
-                    $cost += $l['qty'] * $row['cost'];
+                    $total = $this->addLine($total, $l['qty'], $row['price']);
+                    $cost = $this->addLine($cost, $l['qty'], $row['cost']);
                 }
 
                 $received = null;
@@ -191,7 +205,7 @@ class KassaService
                 return [$sale, $products->values(), false];
             });
         } catch (UniqueConstraintViolationException $e) {
-            $existing = Sale::withoutGlobalScopes()->where('client_uuid', $uuid)->first();
+            $existing = Sale::where('client_uuid', $uuid)->first();
             if (! $existing) {
                 throw $e;
             }
@@ -239,7 +253,7 @@ class KassaService
                 if ($qty > $left) {
                     $this->fail('items', "Нельзя вернуть больше, чем куплено: «{$item->name}», доступно {$left} шт");
                 }
-                $total += $qty * $item->price;
+                $total += $qty * $item->price; // не больше суммы самого чека
                 $cost += $qty * $item->cost;
             }
 
@@ -279,44 +293,48 @@ class KassaService
 
     /**
      * Приход: увеличивает остатки; ненулевая закупочная цена становится текущей ценой товара.
+     * Один товар можно принять несколькими строками по разным ценам: каждая сохраняется со своей ценой,
+     * текущей становится последняя.
      *
-     * @param  array<int, array{product_id:int, qty:int, cost:int}>  $lines
+     * @param  array<int, array{product_id:int, qty:int, cost?:?int}>  $lines  без cost — по текущей закупочной цене
      * @return array{0: Income, 1: Collection<int, Product>}
      */
     public function receive(Employee $by, ?string $supplier, array $lines): array
     {
-        $qty = $this->sumBy($lines, 'product_id', 'qty');
-        $cost = [];
-        foreach ($lines as $l) {
-            $cost[(int) $l['product_id']] = (int) $l['cost'];
-        }
-
-        return DB::transaction(function () use ($by, $supplier, $qty, $cost) {
+        return DB::transaction(function () use ($by, $supplier, $lines) {
             $store = Store::locked();
-            $products = Product::whereIn('id', array_keys($qty))->lockForUpdate()->get()->keyBy('id');
-            foreach (array_keys($qty) as $id) {
-                $products->get($id) ?? $this->fail('items', 'Товар удалён из каталога — уберите его из прихода');
+            $products = Product::whereIn('id', array_column($lines, 'product_id'))->lockForUpdate()->get()->keyBy('id');
+
+            $rows = [];
+            $total = 0;
+            foreach ($lines as $l) {
+                $p = $products->get((int) $l['product_id']) ?? $this->fail('items', 'Товар удалён из каталога — уберите его из прихода');
+                $qty = (int) $l['qty'];
+                $cost = (int) ($l['cost'] ?? $p->buy_price);
+
+                $rows["{$p->id}|{$cost}"] ??= ['product_id' => $p->id, 'name' => $p->name, 'qty' => 0, 'cost' => $cost];
+                $rows["{$p->id}|{$cost}"]['qty'] += $qty;
+                $total = $this->addLine($total, $qty, $cost);
+
+                $p->stock += $qty;
+                if ($p->stock > self::MAX_STOCK) {
+                    $this->fail('items', "Остаток «{$p->name}» станет больше ".number_format(self::MAX_STOCK, 0, '', ' ').' шт — проверьте количество');
+                }
+                if ($cost > 0) {
+                    $p->buy_price = $cost;
+                }
             }
 
             $income = Income::create([
                 'number' => $store->takeNumber('income'),
                 'employee_id' => $by->id,
                 'supplier' => $supplier !== null && trim($supplier) !== '' ? trim($supplier) : null,
-                'total' => 0,
+                'total' => $total,
             ]);
-
-            $total = 0;
-            foreach ($qty as $id => $q) {
-                $p = $products->get($id);
-                IncomeItem::create(['income_id' => $income->id, 'product_id' => $id, 'name' => $p->name, 'qty' => $q, 'cost' => $cost[$id]]);
-                $total += $q * $cost[$id];
-                $p->stock += $q;
-                if ($cost[$id] > 0) {
-                    $p->buy_price = $cost[$id];
-                }
-                $p->save();
+            foreach ($rows as $row) {
+                IncomeItem::create(['income_id' => $income->id] + $row);
             }
-            $income->update(['total' => $total]);
+            $products->each->save();
 
             return [$income, $products->values()];
         });
@@ -365,13 +383,52 @@ class KassaService
     public function createProduct(Employee $by, array $data, int $openingStock): Product
     {
         return DB::transaction(function () use ($by, $data, $openingStock) {
-            $product = Product::create($data + ['stock' => 0]);
+            $product = Product::create($data + ['buy_price' => 0, 'stock' => 0]);
             if ($openingStock > 0) {
                 $this->receive($by, Income::OPENING_SUPPLIER, [['product_id' => $product->id, 'qty' => $openingStock, 'cost' => $product->buy_price]]);
             }
 
             return $product->refresh();
         });
+    }
+
+    /** Меняет карточку товара (не остаток) и записывает в журнал, кто и что поменял. */
+    public function updateProduct(Employee $by, Product $product, array $data): Product
+    {
+        return DB::transaction(function () use ($by, $product, $data) {
+            Store::locked();
+            $p = Product::lockForUpdate()->findOrFail($product->id)->fill($data);
+            $changes = [];
+            foreach (array_keys($p->getDirty()) as $field) {
+                $changes[$field] = [$p->getOriginal($field), $p->{$field}];
+            }
+            $p->save();
+            if ($changes) {
+                $this->logChange($by, $p, 'update', $changes);
+            }
+
+            return $p;
+        });
+    }
+
+    /** Убирает товар из каталога. Его цены остаются в журнале — по ним проводятся офлайн-чеки, которые ещё не дошли. */
+    public function deleteProduct(Employee $by, Product $product): void
+    {
+        DB::transaction(function () use ($by, $product) {
+            Store::locked();
+            $p = Product::lockForUpdate()->findOrFail($product->id);
+            $this->logChange($by, $p, 'delete', [
+                'sell_price' => [$p->sell_price, null],
+                'buy_price' => [$p->buy_price, null],
+                'stock' => [$p->stock, null],
+            ]);
+            $p->delete();
+        });
+    }
+
+    private function logChange(Employee $by, Product $p, string $action, array $changes): void
+    {
+        ProductChange::create(['product_id' => $p->id, 'employee_id' => $by->id, 'action' => $action, 'name' => $p->name, 'changes' => $changes]);
     }
 
     public function newBarcode(): string
@@ -393,6 +450,17 @@ class KassaService
         }
 
         return $out;
+    }
+
+    /** Прибавляет строку к сумме документа и не даёт сумме выйти за предел. */
+    private function addLine(int $sum, int $qty, int $price): int
+    {
+        $sum += $qty * $price;
+        if ($sum > self::MAX_TOTAL) {
+            $this->fail('items', 'Сумма слишком большая — проверьте количество и цены');
+        }
+
+        return $sum;
     }
 
     private function fail(string $field, string $message): never

@@ -163,7 +163,7 @@ Route::prefix('kassa')->name('kassa.')->group(function () {
     Route::post('/setup', [KassaAuth::class, 'setup'])->middleware('throttle:kassa-setup')->name('setup');
     Route::post('/login', [KassaAuth::class, 'login'])->middleware('throttle:kassa-login')->name('login');
 
-    Route::middleware(['kassa.auth', 'throttle:kassa-api'])->group(function () {
+    Route::middleware(['kassa.auth', 'throttle:kassa-api', 'kassa.costs'])->group(function () {
         Route::post('/logout', [KassaAuth::class, 'logout'])->name('logout');
         Route::get('/ping', [KassaAuth::class, 'ping'])->name('ping');
         Route::get('/bootstrap', KassaBootstrap::class)->name('bootstrap');
@@ -176,8 +176,8 @@ Route::prefix('kassa')->name('kassa.')->group(function () {
         Route::get('/products', [KassaProducts::class, 'index'])->name('products.index');
         Route::get('/products/barcode', [KassaProducts::class, 'barcode'])->name('products.barcode');
         Route::get('/products/{product}', [KassaProducts::class, 'show'])->whereNumber('product')->name('products.show');
-        Route::post('/products', [KassaProducts::class, 'store'])->name('products.store');
-        Route::put('/products/{product}', [KassaProducts::class, 'update'])->whereNumber('product')->name('products.update');
+        Route::post('/products', [KassaProducts::class, 'store'])->middleware('kassa.may:products')->name('products.store');
+        Route::put('/products/{product}', [KassaProducts::class, 'update'])->middleware('kassa.may:products')->whereNumber('product')->name('products.update');
 
         Route::get('/sales', [KassaSales::class, 'index'])->name('sales.index');
         Route::get('/sales/{sale}', [KassaSales::class, 'show'])->whereNumber('sale')->name('sales.show');
@@ -194,7 +194,7 @@ Route::prefix('kassa')->name('kassa.')->group(function () {
 
         Route::get('/audits', [KassaAudits::class, 'index'])->name('audits.index');
         Route::get('/audits/{audit}', [KassaAudits::class, 'show'])->whereNumber('audit')->name('audits.show');
-        Route::post('/audits', [KassaAudits::class, 'store'])->name('audits.store');
+        Route::post('/audits', [KassaAudits::class, 'store'])->middleware('kassa.may:audit')->name('audits.store');
 
         Route::get('/employees', [KassaEmployees::class, 'index'])->name('employees.index');
         Route::get('/employees/{employee}', [KassaEmployees::class, 'show'])->whereNumber('employee')->name('employees.show');

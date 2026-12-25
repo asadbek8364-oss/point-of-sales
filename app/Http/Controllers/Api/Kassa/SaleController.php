@@ -18,7 +18,7 @@ class SaleController extends KassaController
     public function index(Request $request): JsonResponse
     {
         $limit = min(50, max(1, (int) $request->query('limit', 12)));
-        $sales = Sale::with('employee')->withCount('refunds')->withSum('items as units', 'qty')->withSum('items as shortage_units', 'shortage')
+        $sales = Sale::with(['employee', 'shortItems.refundItems'])->withCount('refunds')->withSum('items as units', 'qty')
             ->when($request->filled('number'), fn ($q) => $q->where('number', (int) $request->query('number')))
             ->orderByDesc('created_at')->orderByDesc('id')->limit($limit)->get();
 
@@ -83,38 +83,32 @@ class SaleController extends KassaController
                     'items.*.product_id' => 'required|integer',
                     'items.*.qty' => 'required|integer|min:1|max:10000',
                     'items.*.name' => 'nullable|string|max:80',
-                    'items.*.price' => 'nullable|integer|min:0|max:100000000000',
                 ]);
+                $store = Store::find($sale['store_id']);
+                if (! $store || ! $me->worksIn($store)) {
+                    throw ValidationException::withMessages(['store_id' => 'Чек пробит в магазине, где этот сотрудник не работает']);
+                }
+
+                $results[] = $context->run($store, function () use ($kassa, $me, $sale, $store, $current, $changed) {
+                    [$saved, $products, $replay] = $kassa->syncOffline($me, $sale);
+                    if ($store->id === $current->id) {
+                        $products->each(fn ($p) => $changed->put($p->id, $p));
+                    }
+                    $saved = $saved->fresh(['items', 'refunds', 'employee', 'shortItems.refundItems']);
+
+                    return [
+                        'client_uuid' => $sale['client_uuid'],
+                        'status' => $replay ? 'replay' : 'created',
+                        'store_id' => $store->id,
+                        'sale' => Presenter::saleSummary($saved) + [
+                            'shortage_units' => $saved->openShortage(),
+                            'client_total' => $saved->client_total,
+                        ],
+                    ];
+                });
             } catch (ValidationException $e) {
                 $results[] = ['client_uuid' => $uuid, 'status' => 'rejected', 'message' => collect($e->errors())->flatten()->first()];
-
-                continue;
             }
-
-            $store = Store::find($sale['store_id']);
-            if (! $store || ! $me->worksIn($store)) {
-                $results[] = ['client_uuid' => $uuid, 'status' => 'rejected', 'message' => 'Чек пробит в магазине, где этот сотрудник не работает'];
-
-                continue;
-            }
-
-            $results[] = $context->run($store, function () use ($kassa, $me, $sale, $store, $current, $changed) {
-                [$saved, $products, $replay] = $kassa->syncOffline($me, $sale);
-                if ($store->id === $current->id) {
-                    $products->each(fn ($p) => $changed->put($p->id, $p));
-                }
-                $saved = $saved->fresh(['items', 'refunds', 'employee']);
-
-                return [
-                    'client_uuid' => $sale['client_uuid'],
-                    'status' => $replay ? 'replay' : 'created',
-                    'store_id' => $store->id,
-                    'sale' => Presenter::saleSummary($saved) + [
-                        'shortage_units' => (int) $saved->items->sum('shortage'),
-                        'client_total' => $saved->client_total,
-                    ],
-                ];
-            });
         }
 
         return response()->json([

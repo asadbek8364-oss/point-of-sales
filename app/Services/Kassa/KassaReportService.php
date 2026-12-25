@@ -8,6 +8,7 @@ use App\Models\Kassa\Employee;
 use App\Models\Kassa\Income;
 use App\Models\Kassa\IncomeItem;
 use App\Models\Kassa\Product;
+use App\Models\Kassa\ProductChange;
 use App\Models\Kassa\Refund;
 use App\Models\Kassa\RefundItem;
 use App\Models\Kassa\Sale;
@@ -16,6 +17,8 @@ use App\Support\Kassa\Clock;
 use App\Support\Kassa\Presenter;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Отчёты и сводки считаются на сервере.
@@ -25,6 +28,15 @@ use Illuminate\Database\Eloquent\Builder;
 class KassaReportService
 {
     public const PERIODS = ['today', 'week', 'month', 'all'];
+
+    /** Записи журнала: модель и связи, которые нужны строке. Изменения товаров (chg) видит только владелец. */
+    public const JOURNAL = [
+        'sale' => [Sale::class, ['employee', 'shortItems.refundItems']],
+        'ret' => [Refund::class, ['employee', 'sale']],
+        'inc' => [Income::class, ['employee', 'items']],
+        'aud' => [Audit::class, ['employee', 'items']],
+        'chg' => [ProductChange::class, ['employee']],
+    ];
 
     public function periodStart(string $period): CarbonImmutable
     {
@@ -197,7 +209,7 @@ class KassaReportService
     {
         $from = $this->periodStart($period);
         $summary = $this->summary($from);
-        $names = Employee::pluck('name', 'id');
+        $names = $this->employeeNames();
 
         return [
             'period' => $period,
@@ -215,6 +227,12 @@ class KassaReportService
         ];
     }
 
+    /** Имена всех сотрудников: автор старого документа мог перейти в другой магазин. */
+    private function employeeNames(): Collection
+    {
+        return Employee::withoutGlobalScopes()->pluck('name', 'id');
+    }
+
     public function dashboard(): array
     {
         return [
@@ -226,21 +244,23 @@ class KassaReportService
 
     public function recentSales(int $limit, ?int $employeeId = null): array
     {
-        return Sale::with('employee')->withCount('refunds')->withSum('items as units', 'qty')->withSum('items as shortage_units', 'shortage')
+        return Sale::with(['employee', 'shortItems.refundItems'])->withCount('refunds')->withSum('items as units', 'qty')
             ->when($employeeId, fn ($q) => $q->where('employee_id', $employeeId))
             ->orderByDesc('created_at')->orderByDesc('id')->limit($limit)->get()
             ->map(fn ($s) => Presenter::saleSummary($s))->all();
     }
 
-    /** Популярные за 30 дней товары в наличии, дополненные остальными по алфавиту. */
+    /** Популярные за 30 дней товары в наличии (возвраты вычтены), дополненные остальными по алфавиту. */
     public function popular(int $limit = 12): array
     {
-        $ids = SaleItem::join('kassa_sales', 'kassa_sales.id', '=', 'kassa_sale_items.sale_id')
+        $sold = 'SUM('.SaleItem::NET_QTY.')';
+        $ids = SaleItem::withReturned()->join('kassa_sales', 'kassa_sales.id', '=', 'kassa_sale_items.sale_id')
             ->join('kassa_products', 'kassa_products.id', '=', 'kassa_sale_items.product_id')
             ->where('kassa_sales.created_at', '>=', Clock::toDb(Clock::today()->subDays(29)))
             ->where('kassa_products.stock', '>', 0)
             ->groupBy('kassa_sale_items.product_id')
-            ->orderByRaw('SUM(kassa_sale_items.qty) DESC')
+            ->havingRaw("{$sold} > 0")
+            ->orderByRaw("{$sold} DESC")
             ->limit($limit)
             ->pluck('kassa_sale_items.product_id')->map(fn ($id) => (int) $id)->all();
         if (count($ids) < $limit) {
@@ -253,9 +273,10 @@ class KassaReportService
     public function productDetail(Product $p): array
     {
         $f = Clock::toDb(Clock::today()->subDays(29));
-        $sold = SaleItem::join('kassa_sales', 'kassa_sales.id', '=', 'kassa_sale_items.sale_id')
+        $net = SaleItem::NET_QTY; // без возвращённого
+        $sold = SaleItem::withReturned()->join('kassa_sales', 'kassa_sales.id', '=', 'kassa_sale_items.sale_id')
             ->where('kassa_sale_items.product_id', $p->id)->where('kassa_sales.created_at', '>=', $f)
-            ->toBase()->selectRaw('COALESCE(SUM(kassa_sale_items.qty), 0) as q, COALESCE(SUM(kassa_sale_items.qty * kassa_sale_items.price), 0) as s')->first();
+            ->toBase()->selectRaw("COALESCE(SUM({$net}), 0) as q, COALESCE(SUM({$net} * kassa_sale_items.price), 0) as s")->first();
 
         return [
             'product' => Presenter::product($p),
@@ -267,7 +288,7 @@ class KassaReportService
     /** Движение товара: продажи (−), возвраты и приходы (+), расхождения инвентаризаций. */
     public function productMoves(int $productId, int $limit): array
     {
-        $names = Employee::pluck('name', 'id');
+        $names = $this->employeeNames();
         $moves = collect();
         $pick = function (Builder $q, string $docTable, string $itemTable, string $fk, string $type, string $qtySql) use ($productId, $limit, $names, &$moves) {
             $q->join($docTable, "$docTable.id", '=', "$itemTable.$fk")
@@ -297,23 +318,23 @@ class KassaReportService
     }
 
     /** Статистика сотрудников за сегодня и 30 дней. */
-    public function employees(): array
+    public function employees(Employee $viewer): array
     {
         $today = $this->bySeller(Clock::today());
         $month = $this->bySeller(Clock::today()->subDays(29));
         $zero = ['checks' => 0, 'sum' => 0];
 
         return Employee::orderByDesc('active')->orderByRaw("CASE WHEN role = 'owner' THEN 0 ELSE 1 END")->orderBy('name')->get()
-            ->map(fn ($e) => Presenter::employee($e) + ['today' => $today[$e->id] ?? $zero, 'month' => $month[$e->id] ?? $zero])
+            ->map(fn ($e) => Presenter::employee($e, $viewer) + ['today' => $today[$e->id] ?? $zero, 'month' => $month[$e->id] ?? $zero])
             ->all();
     }
 
-    public function employeeDetail(Employee $e): array
+    public function employeeDetail(Employee $e, Employee $viewer): array
     {
         $zero = ['checks' => 0, 'sum' => 0];
 
         return [
-            'employee' => Presenter::employee($e),
+            'employee' => Presenter::employee($e, $viewer),
             'stats' => [
                 'today' => $this->bySeller(Clock::today())[$e->id] ?? $zero,
                 'week' => $this->bySeller(Clock::today()->subDays(6))[$e->id] ?? $zero,
@@ -324,41 +345,39 @@ class KassaReportService
     }
 
     /**
-     * Журнал операций: продажи, возвраты, приходы, инвентаризации — по убыванию времени,
+     * Журнал: продажи, возвраты, приходы, инвентаризации и изменения товаров — по убыванию времени,
      * с поиском и итогом выручки за каждый показанный день.
+     * Страницу выбирает и сортирует база, поэтому в память попадают только её записи.
+     *
+     * @param  list<string>  $types  какие виды записей (ключи JOURNAL) доступны сотруднику
      */
-    public function journal(string $type, string $q, int $offset, int $limit): array
+    public function journal(array $types, string $type, string $q, int $offset, int $limit): array
     {
         $q = trim(ltrim(trim($q), '№'));
-        $queries = [
-            'sale' => fn () => $this->searchSales(Sale::query(), $q),
-            'ret' => fn () => $this->searchDocs(Refund::query(), $q, ['reason'], fn ($b) => $b->orWhereHas('sale', fn ($s) => $s->where('number', $q))),
-            'inc' => fn () => $this->searchDocs(Income::query(), $q, ['supplier']),
-            'aud' => fn () => $this->searchDocs(Audit::query(), $q, []),
-        ];
         $counts = [];
-        foreach ($queries as $k => $make) {
-            $counts[$k] = $make()->count();
+        $union = null;
+        foreach ($types as $k) {
+            $found = $this->searchJournal($k, $q)->toBase();
+            $counts[$k] = (clone $found)->count();
+            if ($type === 'all' || $type === $k) {
+                $found->selectRaw("'{$k}' as type, id, created_at");
+                $union = $union ? $union->unionAll($found) : $found;
+            }
         }
         $counts['all'] = array_sum($counts);
 
-        $selected = $type === 'all' ? array_keys($queries) : [$type];
-        $entries = collect();
-        foreach ($selected as $k) {
-            $docs = $queries[$k]()->with('employee')
-                ->when($k === 'sale', fn ($b) => $b->withSum('items as shortage_units', 'shortage'))
-                ->when($k === 'ret', fn ($b) => $b->with('sale'))
-                ->when($k === 'inc', fn ($b) => $b->withSum('items as units', 'qty'))
-                ->when($k === 'aud', fn ($b) => $b->with('items'))
-                ->orderByDesc('created_at')->orderByDesc('id')->limit($offset + $limit)->get();
-            foreach ($docs as $d) {
-                $entries->push($this->journalEntry($k, $d));
-            }
-        }
-        $page = $entries->sortByDesc(fn ($e) => [$e['ts'], $e['id']])->slice($offset, $limit)->values();
+        $page = DB::query()->fromSub($union, 'journal')
+            ->orderByDesc('created_at')->orderByDesc('id')->orderBy('type')
+            ->offset($offset)->limit($limit)->get();
+        $docs = $page->groupBy('type')->map(function ($rows, $k) {
+            [$model, $with] = self::JOURNAL[$k];
+
+            return $model::with($with)->findMany($rows->pluck('id'))->keyBy('id');
+        });
+        $entries = $page->map(fn ($r) => $this->journalEntry($r->type, $docs[$r->type][$r->id]));
 
         $days = [];
-        foreach ($page->pluck('day')->unique() as $day) {
+        foreach ($entries->pluck('day')->unique() as $day) {
             $start = CarbonImmutable::parse($day, Clock::tz());
             $range = [Clock::toDb($start), Clock::toDb($start->addDay())];
             $days[$day] = [
@@ -367,68 +386,68 @@ class KassaReportService
             ];
         }
 
-        return [
-            'entries' => $page->map(fn ($e) => collect($e)->except('ts')->all())->all(),
-            'counts' => $counts,
-            'total' => $type === 'all' ? $counts['all'] : $counts[$type],
-            'days' => $days,
-        ];
+        return ['entries' => $entries->all(), 'counts' => $counts, 'total' => $counts[$type], 'days' => $days];
     }
 
-    private function searchSales(Builder $b, string $q): Builder
+    /** Записи одного вида, подходящие под строку поиска: номер, товар, сотрудник, покупатель, поставщик, причина. */
+    private function searchJournal(string $type, string $q): Builder
     {
+        $b = self::JOURNAL[$type][0]::query();
         if ($q === '') {
             return $b;
         }
 
-        return $b->where(function ($w) use ($q) {
+        return $b->where(function (Builder $w) use ($type, $q) {
+            $w->whereHas('employee', fn ($e) => $this->contains($e, 'name', $q));
+            $column = ['sale' => 'customer', 'ret' => 'reason', 'inc' => 'supplier', 'chg' => 'name'][$type] ?? null;
+            if ($column) {
+                $w->orWhere(fn ($c) => $this->contains($c, $column, $q));
+            }
+            if ($type === 'chg') {
+                return; // у изменения товара нет ни номера, ни позиций
+            }
+            $w->orWhereHas('items', fn ($i) => $this->contains($i, 'name', $q));
             if (ctype_digit($q)) {
                 $w->orWhere('number', (int) $q);
+                if ($type === 'ret') {
+                    $w->orWhereHas('sale', fn ($s) => $s->where('number', (int) $q));
+                }
             }
-            $w->orWhere('customer', 'like', "%{$q}%")
-                ->orWhereHas('employee', fn ($e) => $e->where('name', 'like', "%{$q}%"))
-                ->orWhereHas('items', fn ($i) => $i->where('name', 'like', "%{$q}%"));
         });
     }
 
-    private function searchDocs(Builder $b, string $q, array $textColumns, ?callable $extra = null): Builder
+    /**
+     * Колонка содержит текст. Знаки % и _ в запросе — обычные символы, а не шаблон.
+     * LIKE в SQLite не различает регистр только у латиницы, поэтому кириллица проверяется
+     * ещё строчными буквами и с заглавной первой.
+     */
+    private function contains(Builder $b, string $column, string $text): Builder
     {
-        if ($q === '') {
-            return $b;
-        }
+        $lower = mb_strtolower($text);
 
-        return $b->where(function ($w) use ($q, $textColumns, $extra) {
-            if (ctype_digit($q)) {
-                $w->orWhere('number', (int) $q);
-                if ($extra) {
-                    $extra($w);
-                }
+        return $b->where(function (Builder $w) use ($column, $text, $lower) {
+            foreach (array_unique([$text, $lower, mb_strtoupper(mb_substr($lower, 0, 1)).mb_substr($lower, 1)]) as $variant) {
+                $escaped = strtr($variant, ['!' => '!!', '%' => '!%', '_' => '!_']);
+                $w->orWhereRaw($w->qualifyColumn($column)." LIKE ? ESCAPE '!'", ["%{$escaped}%"]);
             }
-            foreach ($textColumns as $col) {
-                $w->orWhere($col, 'like', "%{$q}%");
-            }
-            $w->orWhereHas('employee', fn ($e) => $e->where('name', 'like', "%{$q}%"))
-                ->orWhereHas('items', fn ($i) => $i->where('name', 'like', "%{$q}%"));
         });
     }
 
     private function journalEntry(string $type, $d): array
     {
-        $base = [
+        return [
             'type' => $type,
             'id' => $d->id,
-            'number' => $d->number,
+            'number' => $type === 'chg' ? null : $d->number,
             'created_at' => Clock::iso($d->created_at),
             'day' => Clock::day($d->created_at),
-            'ts' => Clock::local($d->created_at)->getTimestamp(),
             'employee' => $d->employee?->name,
-        ];
-
-        return $base + match ($type) {
+        ] + match ($type) {
             'sale' => ['payment' => $d->payment, 'customer' => $d->customer, 'total' => $d->total, 'offline' => $d->isOffline(), 'conflict' => Presenter::saleConflict($d)],
             'ret' => ['sale_number' => $d->sale?->number, 'reason' => $d->reason, 'total' => $d->total],
-            'inc' => ['supplier' => $d->supplier, 'total' => $d->total, 'units' => (int) $d->units],
+            'inc' => ['supplier' => $d->supplier, 'total' => $d->total, 'units' => (int) $d->items->sum('qty')],
             'aud' => collect(Presenter::audit($d, false))->only(['checked', 'shortage_qty', 'surplus_qty'])->all(),
+            'chg' => ['product_id' => $d->product_id, 'name' => $d->name, 'action' => $d->action, 'changes' => $d->changes],
         };
     }
 }

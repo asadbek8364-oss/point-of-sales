@@ -53,14 +53,14 @@ class ProductController extends KassaController
     {
         $data = $this->validated($request, $product);
         unset($data['stock']); // остаток меняют только операции
-        $product->update($data);
+        $product = $this->kassa->updateProduct($this->me($request), $product, $data);
 
         return response()->json(['product' => Presenter::product($product)]);
     }
 
-    public function destroy(Product $product): JsonResponse
+    public function destroy(Request $request, Product $product): JsonResponse
     {
-        $product->delete();
+        $this->kassa->deleteProduct($this->me($request), $product);
 
         return response()->json(['ok' => true, 'id' => $product->id]);
     }
@@ -71,7 +71,8 @@ class ProductController extends KassaController
             'name' => 'required|string|max:80',
             'category' => ['required', Rule::in(Product::CATEGORIES)],
             'barcode' => 'nullable|string|max:20',
-            'buy_price' => 'required|integer|min:0|max:100000000000',
+            // кто не видит закупочную цену, тот её и не меняет
+            'buy_price' => $this->me($request)->may('costs') ? 'required|integer|min:0|max:100000000000' : 'exclude',
             'sell_price' => 'required|integer|min:1|max:100000000000',
             'min_stock' => 'required|integer|min:0|max:1000000',
             'stock' => 'nullable|integer|min:0|max:1000000',

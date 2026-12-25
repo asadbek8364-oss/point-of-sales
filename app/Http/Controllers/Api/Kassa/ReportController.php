@@ -41,15 +41,19 @@ class ReportController extends KassaController
 
     public function journal(Request $request): JsonResponse
     {
+        $types = array_keys(KassaReportService::JOURNAL);
+        if (! $this->me($request)->isOwner()) {
+            $types = array_values(array_diff($types, ['chg']));
+        }
         $data = $this->check($request, [
-            'type' => ['nullable', Rule::in(['all', 'sale', 'ret', 'inc', 'aud'])],
+            'type' => ['nullable', Rule::in(['all', ...$types])],
             'q' => 'nullable|string|max:60',
-            'offset' => 'nullable|integer|min:0',
+            'offset' => 'nullable|integer|min:0|max:1000000',
             'limit' => 'nullable|integer|min:1|max:200',
         ]);
 
         return response()->json($this->reports->journal(
-            $data['type'] ?? 'all', (string) ($data['q'] ?? ''), (int) ($data['offset'] ?? 0), (int) ($data['limit'] ?? 80),
+            $types, $data['type'] ?? 'all', (string) ($data['q'] ?? ''), (int) ($data['offset'] ?? 0), (int) ($data['limit'] ?? 80),
         ));
     }
 }

@@ -13,8 +13,9 @@
   const STORE_KEY = 'kassa-sklad:store'; // магазин этого устройства (экран входа)
   const QUEUE_KEY = 'kassa-sklad:queue:v1'; // чеки, пробитые без связи
   const SNAP_KEY = 'kassa-sklad:snapshot:v1'; // копия каталога и входа для запуска без связи
+  const DEVICE_KEY = 'kassa-sklad:device:v1'; // ключи этого устройства: по ним сервер узнаёт телефон сотрудника
   const DAY = 864e5;
-  const ZXING_URL = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
+  const ZXING_URL = 'lib/zxing-0.21.3.min.js';
 
   const CATS = [
     { id: 'chargers', name: 'Зарядки', icon: 'bolt' },
@@ -32,6 +33,12 @@
     qr: { name: 'QR', icon: 'qr' },
   };
   const ROLES = { owner: 'Владелец', seller: 'Продавец' };
+  // Права продавца. Проверяет их сервер, здесь только прячем то, что ему всё равно не разрешат.
+  const RIGHTS = [
+    ['products', 'Добавлять товары и менять цены', 'каждая правка видна вам в журнале'],
+    ['audit', 'Проводить инвентаризацию', 'пересчёт меняет остатки на складе'],
+    ['costs', 'Видеть закупочные цены и прибыль', 'закупка, наценка, прибыль и стоимость склада'],
+  ];
   const REASONS = ['Брак', 'Не подошёл', 'Передумал', 'Другое'];
   const PERIODS = { today: 'Сегодня', week: 'Неделя', month: 'Месяц', all: 'Всё время' };
   const SORTS = [
@@ -42,7 +49,7 @@
     ['stock:1', 'Остаток: сначала меньше'],
     ['stock:-1', 'Остаток: сначала больше'],
   ];
-  const TYPE_ICON = { sale: 'cart', ret: 'refund', inc: 'income', aud: 'audit' };
+  const TYPE_ICON = { sale: 'cart', ret: 'refund', inc: 'income', aud: 'audit', chg: 'edit' };
   const TABS = [
     ['home', 'Главная', 'home'],
     ['sale', 'Продажа', 'cart'],
@@ -174,23 +181,31 @@
   }
   const initials = (name) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
 
-  const sod = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
-  const daysAgo = (n) => sod(sod(Date.now()) - n * DAY + DAY / 2);
-  const fmtTime = (t) => new Date(t).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-  const fmtDate = (t, year) => new Date(t).toLocaleDateString('ru-RU', year ? { day: 'numeric', month: 'long', year: 'numeric' } : { day: 'numeric', month: 'long' });
-  const fmtDT = (t) => new Date(t).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-  const weekday = (t) => new Date(t).toLocaleDateString('ru-RU', { weekday: 'short' });
-  function dayLabel(t) {
-    const d = sod(t);
-    if (d === daysAgo(0)) return 'Сегодня, ' + fmtDate(t);
-    if (d === daysAgo(1)) return 'Вчера, ' + fmtDate(t);
-    return fmtDate(t, new Date(t).getFullYear() !== new Date().getFullYear()) + ', ' + weekday(t);
+  // Время показываем по часам магазина (KASSA_TIMEZONE на сервере), а не телефона: «сегодня» здесь то же, что в отчётах.
+  let zone; // не задан — пояс устройства
+  function setZone(tz) {
+    try { zone = tz ? new Intl.DateTimeFormat('ru-RU', { timeZone: tz }).resolvedOptions().timeZone : undefined; } catch (e) { zone = undefined; } // браузер не знает такой пояс
+  }
+  const inZone = (t, opts) => new Date(t).toLocaleString('ru-RU', Object.assign({ timeZone: zone }, opts));
+  const fmtTime = (t) => inZone(t, { hour: '2-digit', minute: '2-digit' });
+  const fmtDate = (t) => inZone(t, { day: 'numeric', month: 'long' });
+  const fmtDT = (t) => inZone(t, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  // Календарный день — строка «2026-12-31», как в ответах сервера. Форматируем её в UTC, чтобы пояс не сдвинул дату.
+  const dayOf = (t) => new Date(t).toLocaleDateString('sv-SE', { timeZone: zone });
+  const prevDay = (day) => new Date(Date.parse(day + 'T00:00:00Z') - DAY).toISOString().slice(0, 10);
+  const fmtDay = (day, year) => new Date(day + 'T00:00:00Z').toLocaleDateString('ru-RU', { timeZone: 'UTC', day: 'numeric', month: 'long', year: year ? 'numeric' : undefined });
+  const weekday = (day) => new Date(day + 'T00:00:00Z').toLocaleDateString('ru-RU', { timeZone: 'UTC', weekday: 'short' });
+  function dayLabel(day) {
+    const today = dayOf(Date.now());
+    if (day === today) return 'Сегодня, ' + fmtDay(day);
+    if (day === prevDay(today)) return 'Вчера, ' + fmtDay(day);
+    return fmtDay(day, day.slice(0, 4) !== today.slice(0, 4)) + ', ' + weekday(day);
   }
   function whenShort(t) {
-    const d = sod(t);
-    if (d === daysAgo(0)) return fmtTime(t);
-    if (d === daysAgo(1)) return 'вчера ' + fmtTime(t);
-    return new Date(t).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) + ' ' + fmtTime(t);
+    const day = dayOf(t), today = dayOf(Date.now());
+    if (day === today) return fmtTime(t);
+    if (day === prevDay(today)) return 'вчера ' + fmtTime(t);
+    return inZone(t, { day: 'numeric', month: 'short' }) + ' ' + fmtTime(t);
   }
 
   // ---------------------------------------------------------------- EAN-13
@@ -251,9 +266,29 @@
     lsSet(TOKEN_KEY, TOKEN);
   }
 
+  // Ключ устройства сервер даёт после верного PIN: { id сотрудника: ключ }. С ним чужие попытки подобрать PIN
+  // из интернета не закрывают сотруднику вход на его собственном телефоне. Сам по себе ключ входа не даёт.
+  let DEVICE = {};
+  try { DEVICE = JSON.parse(lsGet(DEVICE_KEY)) || {}; } catch (e) { DEVICE = {}; }
+  function rememberDevice(r) {
+    if (!r.device) return;
+    DEVICE[r.employee.id] = r.device;
+    lsSet(DEVICE_KEY, JSON.stringify(DEVICE));
+  }
+
   // Связь с сервером: offline — последний запрос не дошёл (нет сети, таймаут, сервер недоступен).
   const NET = { offline: false, fromSnapshot: false };
   const isOfflineErr = (e) => !!e && (e.status === 0 || e.status === 502 || e.status === 503 || e.status === 504);
+
+  // Когда у сервера нет своего текста, фреймворк отвечает по-английски — такие ответы говорим своими словами.
+  function errorText(status, data) {
+    const field = data && data.errors ? Object.values(data.errors)[0] : null;
+    const text = (field && field[0]) || (data && data.message) || '';
+    if (/[а-яё]/i.test(text)) return text;
+    if (status === 404) return 'Запись не найдена — возможно, её удалили';
+    if (status === 429) return 'Слишком много запросов — подождите минуту';
+    return status >= 500 ? 'Ошибка на сервере — попробуйте ещё раз' : 'Сервер ответил ошибкой ' + status;
+  }
 
   async function api(method, path, body, opts) {
     const headers = { Accept: 'application/json' };
@@ -281,11 +316,7 @@
       signOut('Сессия закончилась — войдите снова');
       throw new ApiError('Войдите в кассу заново', 401, data);
     }
-    if (!res.ok) {
-      const errs = data && data.errors ? Object.values(data.errors) : [];
-      const msg = (errs[0] && errs[0][0]) || (data && data.message) || 'Сервер ответил ошибкой ' + res.status;
-      throw new ApiError(msg, res.status, data);
-    }
+    if (!res.ok) throw new ApiError(errorText(res.status, data), res.status, data);
     return data;
   }
 
@@ -348,7 +379,7 @@
     if (!D.me || !TOKEN) return;
     lsSet(SNAP_KEY, JSON.stringify({
       tag: tokenTag(), at: Date.now(), employee: D.me, store: D.store, stores: D.stores, employees: D.employees,
-      products: SERVER_PRODUCTS, popular: D.popular, suppliers: D.suppliers, features: D.features,
+      products: SERVER_PRODUCTS, popular: D.popular, suppliers: D.suppliers, features: D.features, timezone: D.timezone,
     }));
   }
   function loadSnapshot() {
@@ -407,6 +438,12 @@
     }
   };
   if (restoredFromNative) saveQueue();
+  /** Учёт на сервере очищен: чеки, пробитые до этого, больше не отправляем (без storeId — чеки всех магазинов). */
+  function dropQueue(storeId) {
+    Q = storeId ? Q.filter((e) => e.store_id !== storeId) : [];
+    saveQueue();
+    renderNet();
+  }
   const SYNC = { busy: false, pauseUntil: 0 };
   const myQueue = () => (D.me ? Q.filter((e) => e.employee_id === D.me.id) : []);
   function pendingQty() {
@@ -435,7 +472,9 @@
     let sent = 0, conflicts = 0, rejected = 0;
     try {
       for (let i = 0; i < todo.length; i += 20) {
-        const res = await api('POST', '/sales/sync', { sales: todo.slice(i, i + 20).map(wire) }, { timeout: 30000 });
+        const part = todo.slice(i, i + 20).filter((e) => Q.includes(e)); // пока отправляли прошлую пачку, учёт могли очистить
+        if (!part.length) break;
+        const res = await api('POST', '/sales/sync', { sales: part.map(wire) }, { timeout: 30000 });
         for (const r of res.results) {
           const e = Q.find((x) => x.client_uuid === r.client_uuid);
           if (!e) continue;
@@ -492,10 +531,13 @@
     }
   }
 
-  /** Касса запускалась по сохранённой копии — после появления связи тихо берём свежие данные входа. */
+  let sessionSeq = 0; // ответ, запрошенный до смены сотрудника, магазина или выхода, уже чужой
+  /** Тихо берём свежие данные входа: каталог, сотрудников, права, ключ устройства. */
   function refreshSession() {
+    const seq = ++sessionSeq;
     api('GET', '/bootstrap')
       .then((b) => {
+        if (seq !== sessionSeq) return;
         NET.fromSnapshot = false;
         applyBootstrap(b);
         render();
@@ -507,12 +549,16 @@
   const isLow = (p) => p.stock <= p.min_stock;
   const lowStock = () => D.products.filter(isLow).sort((a, b) => a.stock - b.stock || a.name.localeCompare(b.name, 'ru'));
   const isOwner = () => !!(D.me && D.me.role === 'owner');
+  const can = (right) => isOwner() || !(D.me && D.me.rights && D.me.rights[right] === false);
   const nameOf = (who) => (who && who.name) || 'Сотрудник удалён';
   const shortName = (who) => {
     const parts = nameOf(who).split(/\s+/);
     return parts.length > 1 ? parts[0] + ' ' + parts[1][0] + '.' : parts[0];
   };
   function applyBootstrap(b) {
+    rememberDevice(b);
+    D.timezone = b.timezone;
+    setZone(b.timezone);
     D.me = b.employee;
     D.store = b.store;
     D.stores = b.stores || [b.store];
@@ -630,6 +676,8 @@
     saveLocal();
     return p;
   }
+  // Черновик общий для магазина: строку мог добавить продавец, которому закупка не видна, — тогда берём текущую.
+  const lineCost = (l) => (l.cost == null ? P(l.pid).buy_price || 0 : l.cost);
 
   function auditStats() {
     let checked = 0, short = 0, shortSum = 0, extra = 0, extraSum = 0;
@@ -654,6 +702,7 @@
     } catch (e) {
       if (e.status !== 401) toast(e.message || 'Что-то пошло не так', 'bad');
       if (e.status === 422) refreshCatalog(true);
+      if (e.status === 403) refreshSession(); // владелец изменил права — убираем лишние кнопки
     } finally {
       U.busy = false;
       if (el && el.isConnected) { el.disabled = false; el.classList.remove('busy'); }
@@ -745,7 +794,7 @@
     return run(el, async () => {
       const res = await api('POST', '/incomes', {
         supplier: d.supplier.trim() || null,
-        items: lines.map((l) => ({ product_id: l.pid, qty: l.qty, cost: l.cost || 0 })),
+        items: lines.map((l) => ({ product_id: l.pid, qty: l.qty, cost: can('costs') ? lineCost(l) : undefined })),
       });
       patchProducts(res.products);
       if (res.income.supplier && !D.suppliers.includes(res.income.supplier)) D.suppliers.push(res.income.supplier);
@@ -1206,7 +1255,7 @@
     saleQ: '', prodQ: '', prodCat: 'all', prodSort: 'name:1', prodLow: false,
     incQ: '', refSale: null, refQty: {}, refReason: 'Не подошёл',
     audQ: '', audCat: 'all', audDiff: false,
-    period: 'today', jType: 'all', jQ: '', jQText: '', jLimit: 80, jLast: null,
+    period: 'today', jType: 'all', jQ: '', jQText: '',
     fcThr: 7, fcDead: 30, stPeriod: 'today', saleCat: 'all',
     scanCode: '', backTo: 'home', flash: null, flashNew: false, focus: null, enter: false, pop: null, busy: false,
     seenSale: undefined,
@@ -1255,7 +1304,7 @@
       <span class="row-ico inc">${ic('income')}</span>
       <span class="row-main"><span class="row-title">Приход ${incNo(d)}</span>
       <span class="row-sub"><span>${whenShort(d.created_at)}</span><span>${d.supplier || 'без поставщика'}</span></span></span>
-      <span class="row-side"><span class="amt">${money(d.total)}</span><span class="faint">+${pcs(d.units)}</span></span>
+      <span class="row-side">${d.total == null ? html`<span class="amt">+${pcs(d.units)}</span>` : html`<span class="amt">${money(d.total)}</span><span class="faint">+${pcs(d.units)}</span>`}</span>
     </button>`;
   const auditDiffText = (a) => (a.shortage_qty || a.surplus_qty ? `−${a.shortage_qty} / +${a.surplus_qty} шт` : 'без расхождений');
   const auditRow = (a) => html`<button class="row" data-act="openAudit" data-id="${a.id}">
@@ -1283,7 +1332,7 @@
     title: 'Главная', tab: true, keys: ['dashboard'],
     view() {
       const d = get('dashboard', '/dashboard');
-      const todayRaw = new Date().toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' });
+      const todayRaw = inZone(Date.now(), { weekday: 'long', day: 'numeric', month: 'long' });
       const today = todayRaw.charAt(0).toUpperCase() + todayRaw.slice(1);
       const quick = html`<nav class="qa" aria-label="Быстрые действия">${QUICK.map(([to, label, icon], i) => html`<button class="qa-btn${i === 0 ? ' primary' : ''}" data-act="nav" data-to="${to}"><span class="qa-ico">${ic(icon)}</span><span>${label}</span></button>`)}</nav>`;
       if (!d) {
@@ -1324,11 +1373,13 @@
   function forecastWidget(f) {
     if (!f) return '';
     const n = f.running_out_count;
+    const dead = f.dead_count;
+    const inSum = f.dead_frozen != null; // закупка видна — показываем замороженную сумму, иначе число товаров
     return html`<section class="card flush fc-widget">
       <div class="card-h"><h2 class="sec-title">Прогноз</h2><button class="link" data-act="nav" data-to="forecast">Подробнее ${ic('right', 'i-sm')}</button></div>
       <div class="fc-grid">
         <button class="fc-cell ${n ? 'warn' : 'good'}" data-act="nav" data-to="forecast"><b>${cnt(n, 'fc-run')}</b><span>${n ? `${plural(n, ['товар закончится', 'товара закончатся', 'товаров закончатся'])} в ближайшие ${f.threshold} дней` : `всех товаров хватит на ${f.threshold}+ дней`}</span></button>
-        <button class="fc-cell ${f.dead_count ? 'bad' : 'good'}" data-act="nav" data-to="forecast"><b>${f.dead_count ? cnt(f.dead_frozen, 'fc-dead', 'compact') : '0'}</b><span>${f.dead_count ? `сум в ${f.dead_count} ${plural(f.dead_count, ['товаре', 'товарах', 'товарах'])} без продаж ${f.dead_days}+ дней` : `товаров без продаж ${f.dead_days}+ дней нет`}</span></button>
+        <button class="fc-cell ${dead ? 'bad' : 'good'}" data-act="nav" data-to="forecast"><b>${!dead ? '0' : inSum ? cnt(f.dead_frozen, 'fc-dead', 'compact') : cnt(dead, 'fc-dead')}</b><span>${!dead ? `товаров без продаж ${f.dead_days}+ дней нет` : (inSum ? `сум в ${dead} ${plural(dead, ['товаре', 'товарах', 'товарах'])}` : plural(dead, ['товар', 'товара', 'товаров'])) + ` без продаж ${f.dead_days}+ дней`}</span></button>
       </div>
       ${f.running_out.length ? html`<div class="rows">${f.running_out.map((r) => html`<button class="row" data-act="openProduct" data-id="${r.product_id}"><span class="row-main"><span class="row-title">${r.name}</span><span class="row-sub"><span>остаток ${pcs(r.stock)}</span><span>≈${dec(r.per_day)} шт/день</span></span></span><span class="row-side"><span class="pill ${r.stock <= 0 || r.days_left < 2 ? 'bad' : 'warn'}">${daysText(r)}</span><span class="faint">заказать ${pcs(r.order_qty)}</span></span></button>`)}</div>` : ''}
     </section>`;
@@ -1342,7 +1393,7 @@
       <button class="row-main as-link" data-act="openProduct" data-id="${r.product_id}">
         <span class="row-title">${r.name}</span>
         <span class="row-sub"><span>остаток ${pcs(r.stock)}</span><span>≈${dec(r.per_day)} шт/день</span>${r.trend_pct != null ? html`<span>${trendText(r.trend_pct)}</span>` : ''}</span>
-        <span class="row-sub"><span class="pill ${r.stock <= 0 || r.days_left < 2 ? 'bad' : 'warn'}">${daysText(r)}</span><span>заказать <b>${pcs(r.order_qty)}</b> · ${money(r.order_sum)}</span></span>
+        <span class="row-sub"><span class="pill ${r.stock <= 0 || r.days_left < 2 ? 'bad' : 'warn'}">${daysText(r)}</span><span>заказать <b>${pcs(r.order_qty)}</b>${r.order_sum == null ? '' : ' · ' + money(r.order_sum)}</span></span>
       </button>
       <button class="btn btn-sm" data-act="fcIncome" data-id="${r.product_id}" data-qty="${r.order_qty}">${ic('income', 'i-sm')}В приход</button>
     </div>`;
@@ -1351,7 +1402,7 @@
       <span class="row-ico">${ic('hourglass')}</span>
       <span class="row-main"><span class="row-title">${r.name}</span>
         <span class="row-sub"><span>остаток ${pcs(r.stock)}</span><span>${r.last_sale_at ? 'последняя продажа ' + fmtDate(r.last_sale_at) : 'ни разу не продавался'}</span></span></span>
-      <span class="row-side"><span class="amt">${money(r.frozen)}</span><span class="faint">${r.idle_days} дн. без продаж</span></span>
+      <span class="row-side">${r.frozen == null ? '' : html`<span class="amt">${money(r.frozen)}</span>`}<span class="faint">${r.idle_days} дн. без продаж</span></span>
     </button>`;
   SCREENS.forecast = {
     title: 'Прогнозы', keys: ['forecast:'],
@@ -1365,14 +1416,14 @@
         <div class="card-h"><div><h2 class="sec-title">Скоро закончатся</h2><div class="sec-sub">остатка хватит меньше чем на</div></div><span class="pill ${f.running_out.length ? 'warn' : 'good'}">${f.running_out.length}</span></div>
         <div class="pad">${segOf('fcThr', FC_THRESHOLDS, U.fcThr)}</div>
         <div class="rows">${f.running_out.length ? f.running_out.map(fcRow) : empty('check', `Всех товаров с продажами хватит минимум на ${f.threshold} дней`)}</div>
-        ${f.running_out.length ? html`<div class="row"><span class="row-main"><span class="row-title">Рекомендуемая закупка</span><span class="row-sub">${pcs(t.order_units)} · запас на ${f.horizon_days} дней + минимальный остаток</span></span><span class="amt">${money(t.order_sum)}</span></div>
+        ${f.running_out.length ? html`<div class="row"><span class="row-main"><span class="row-title">Рекомендуемая закупка</span><span class="row-sub">${t.order_sum == null ? '' : pcs(t.order_units) + ' · '}запас на ${f.horizon_days} дней + минимальный остаток</span></span><span class="amt">${t.order_sum == null ? pcs(t.order_units) : money(t.order_sum)}</span></div>
         <div class="row"><button class="btn btn-primary btn-block" data-act="fcAllIncome">${ic('income')}Всё в приход</button></div>` : ''}
       </section>
       <section class="card flush">
         <div class="card-h"><div><h2 class="sec-title">Без продаж</h2><div class="sec-sub">товар на складе, а продаж нет</div></div><span class="pill ${f.dead.length ? 'bad' : 'good'}">${f.dead.length}</span></div>
         <div class="pad">${segOf('fcDead', FC_DEAD, U.fcDead)}</div>
         <div class="rows">${f.dead.length ? f.dead.map(deadRow) : empty('check', `Все товары на складе продавались за последние ${f.dead_days} дней`)}</div>
-        ${f.dead.length ? html`<div class="row"><span class="row-main"><span class="row-title">Заморожено в закупке</span><span class="row-sub">${f.dead.length} ${plural(f.dead.length, ['позиция', 'позиции', 'позиций'])} · ${pcs(t.dead_units)}</span></span><span class="amt minus">${money(t.dead_frozen)}</span></div>` : ''}
+        ${f.dead.length && t.dead_frozen != null ? html`<div class="row"><span class="row-main"><span class="row-title">Заморожено в закупке</span><span class="row-sub">${f.dead.length} ${plural(f.dead.length, ['позиция', 'позиции', 'позиций'])} · ${pcs(t.dead_units)}</span></span><span class="amt minus">${money(t.dead_frozen)}</span></div>` : ''}
       </section>
       <section class="card"><h2 class="sec-title">Как считается прогноз</h2>
         <p class="sec-sub">Сервер берёт продажи каждого товара по дням за последние ${f.history_days} полных дней. Спрос в день — скользящее среднее за ${f.history_days} дней с поправкой на тренд: наклон линии продаж, продлённый на ${f.horizon_days} дней вперёд (поправка не больше ±50%). «Хватит на» = остаток ÷ спрос в день. «Заказать» = спрос на ${f.horizon_days} дней + минимальный остаток − текущий остаток. Новые товары считаются со дня создания.</p>
@@ -1404,7 +1455,7 @@
       const d = get(key, '/stores?period=' + U.stPeriod);
       if (!d) return html`${seg}<section class="card">${loadBox(key, 4)}</section>`;
       const t = d.total;
-      const range = d.period === 'today' ? fmtDate(dayDate(d.to), true) : `${fmtDate(dayDate(d.from))} — ${fmtDate(dayDate(d.to), true)}`;
+      const range = d.period === 'today' ? fmtDay(d.to, true) : `${fmtDay(d.from)} — ${fmtDay(d.to, true)}`;
       return html`
       ${seg}
       <p class="summary-line">${range} · ${t.stores} ${plural(t.stores, ['магазин', 'магазина', 'магазинов'])}</p>
@@ -1573,15 +1624,15 @@
       <span class="pcard-code">${p.barcode} · ${catOf(p).name}</span>
       <span class="pcard-meta">
         <span class="kv"><span>Остаток</span>${stockPill(p)}</span>
-        <span class="kv right"><span>Закупка</span><b>${num(p.buy_price)}</b></span>
+        ${p.buy_price == null ? '' : html`<span class="kv right"><span>Закупка</span><b>${num(p.buy_price)}</b></span>`}
         <span class="kv right"><span>Розница</span><b>${num(p.sell_price)}</b></span>
       </span>
     </button>`;
   function productList() {
     const list = filteredProducts();
     return html`<section class="card flush">
-      <div class="card-h"><span class="summary-line">${list.length} ${plural(list.length, ['товар', 'товара', 'товаров'])} · ${pcs(sum(list, (p) => p.stock))}</span><button class="btn btn-primary btn-sm" data-act="newProduct">${ic('plus', 'i-sm')}Добавить товар</button></div>
-      <div class="rows">${list.length ? list.map(pcard) : empty('search', D.products.length ? 'Ничего не найдено — измените поиск или фильтр' : 'Каталог пуст. Добавьте первый товар.')}</div>
+      <div class="card-h"><span class="summary-line">${list.length} ${plural(list.length, ['товар', 'товара', 'товаров'])} · ${pcs(sum(list, (p) => p.stock))}</span>${can('products') ? html`<button class="btn btn-primary btn-sm" data-act="newProduct">${ic('plus', 'i-sm')}Добавить товар</button>` : ''}</div>
+      <div class="rows">${list.length ? list.map(pcard) : empty('search', D.products.length ? 'Ничего не найдено — измените поиск или фильтр' : can('products') ? 'Каталог пуст. Добавьте первый товар.' : 'Каталог пуст — товары добавляет владелец')}</div>
     </section>`;
   }
   SCREENS.products = {
@@ -1633,8 +1684,8 @@
           <div class="kpis">
             <div class="kpi"><span>Остаток на складе</span><b class="${x.stock <= 0 ? 'bad' : x.is_low ? 'warn' : ''}">${pcs(x.stock)}</b><small>${x.is_low ? 'не выше минимума — ' + x.min_stock + ' шт' : 'минимум ' + x.min_stock + ' шт'}</small></div>
             <div class="kpi"><span>Продано за 30 дней</span><b>${pcs(d.sold_30d.qty)}</b><small>${money(d.sold_30d.sum)}</small></div>
-            <div class="kpi"><span>Закупочная цена</span><b>${sumVal(x.buy_price)}</b></div>
-            <div class="kpi"><span>Розничная цена</span><b>${sumVal(x.sell_price)}</b><small>${x.margin_pct != null ? 'наценка ' + x.margin_pct + '%' : ''}</small></div>
+            ${x.buy_price == null ? '' : html`<div class="kpi"><span>Закупочная цена</span><b>${sumVal(x.buy_price)}</b></div>`}
+            <div class="kpi${x.buy_price == null ? ' wide' : ''}"><span>Розничная цена</span><b>${sumVal(x.sell_price)}</b><small>${x.margin_pct != null ? 'наценка ' + x.margin_pct + '%' : ''}</small></div>
           </div>
           <div class="btn-row">
             <button class="btn btn-primary" data-act="productToCart" data-id="${x.id}"${raw(x.stock <= 0 ? ' disabled' : '')}>${ic('cart')}В корзину</button>
@@ -1645,7 +1696,7 @@
             <div class="rows">${d.moves.length ? d.moves.map((m) => html`<button class="row" data-act="${DOC_ACT[m.type]}" data-id="${m.id}"><span class="row-ico ${m.type}">${ic(TYPE_ICON[m.type])}</span><span class="row-main"><span class="row-title">${docLabel(m.type, m.number)}</span><span class="row-sub"><span>${whenShort(m.created_at)}</span><span>${shortName({ name: m.employee })}</span></span></span><span class="amt ${m.qty > 0 ? 'plus' : 'minus'}">${signed(m.qty)} шт</span></button>`) : empty('journal', 'Операций с товаром ещё не было')}</div>
           </section>
           <div class="btn-row">
-            <button class="btn" data-act="editProduct" data-id="${x.id}">${ic('edit')}Изменить</button>
+            ${can('products') ? html`<button class="btn" data-act="editProduct" data-id="${x.id}">${ic('edit')}Изменить</button>` : ''}
             ${isOwner() ? html`<button class="btn btn-danger" data-act="deleteProduct" data-id="${x.id}">${ic('trash')}Удалить</button>` : ''}
           </div>
         </div>`);
@@ -1661,7 +1712,7 @@
       <div class="kpis">
         <div class="kpi"><span>Спрос в день</span><b>≈${dec(f.per_day)} шт</b><small>среднее 7 дн. ${dec(f.avg_7)} · ${f.history_days} дн. ${dec(f.avg_28)}</small></div>
         <div class="kpi"><span>Тренд</span><b class="${f.trend_pct > 0 ? 'good' : f.trend_pct < 0 ? 'bad' : ''}">${f.trend_pct == null ? '—' : (f.trend_pct > 0 ? '+' : f.trend_pct < 0 ? '−' : '') + Math.abs(f.trend_pct) + '%'}</b><small>${f.trend_pct == null ? 'мало истории' : 'в неделю'}</small></div>
-        <div class="kpi"><span>Остатка хватит</span><b class="${f.stock <= 0 || f.days_left < 7 ? 'warn' : ''}">${f.stock <= 0 ? 'закончился' : f.days_left + ' ' + plural(f.days_left, ['день', 'дня', 'дней'])}</b><small>${f.stock > 0 && f.runs_out_on ? 'примерно до ' + fmtDate(dayDate(f.runs_out_on)) : ''}</small></div>
+        <div class="kpi"><span>Остатка хватит</span><b class="${f.stock <= 0 || f.days_left < 7 ? 'warn' : ''}">${f.stock <= 0 ? 'закончился' : f.days_left + ' ' + plural(f.days_left, ['день', 'дня', 'дней'])}</b><small>${f.stock > 0 && f.runs_out_on ? 'примерно до ' + fmtDay(f.runs_out_on) : ''}</small></div>
         <div class="kpi"><span>Продадим за ${f.horizon_days} дней</span><b>≈${pcs(f.forecast_qty)}</b><small>${f.order_qty ? 'к заказу ' + pcs(f.order_qty) : 'запаса хватает'}</small></div>
       </div>
       ${f.order_qty ? html`<button class="btn" data-act="fcIncome" data-id="${f.product_id}" data-qty="${f.order_qty}">${ic('income')}В приход: ${pcs(f.order_qty)}</button>` : ''}
@@ -1694,6 +1745,7 @@
   function productForm(p, opts) {
     opts = opts || {};
     const isNew = !p;
+    const costs = can('costs'); // кто не видит закупку, тот её и не меняет
     const typed = String(opts.name || '').trim();
     const typedCode = /^\d{12,13}$/.test(typed) ? normCode(typed) : '';
     const v = p || { name: typedCode ? '' : typed, category: U.prodCat !== 'all' ? U.prodCat : 'cases', barcode: opts.barcode || typedCode, buy_price: '', sell_price: '', stock: '', min_stock: 3 };
@@ -1705,12 +1757,12 @@
           <div class="search-row"><input class="input mono" id="pf-code" name="barcode" inputmode="numeric" maxlength="14" autocomplete="off" value="${v.barcode}" placeholder="13 цифр" data-in="pfCode" data-enter="pfCodeEnter"><button type="button" class="icon-btn" data-act="scanField" aria-label="Сканировать штрих-код">${ic('scan')}</button><button type="button" class="btn btn-sm" data-act="genCode">Создать</button></div>
           <span class="hint" id="pf-code-hint"></span></div>
         <div class="field-grid">
-          <div class="field"><label for="pf-buy">Закупочная цена, сум</label><input class="input money" id="pf-buy" name="buy" inputmode="numeric" autocomplete="off" value="${v.buy_price}" data-in="pfCalc"></div>
-          <div class="field"><label for="pf-sell">Розничная цена, сум</label><input class="input money" id="pf-sell" name="sell" inputmode="numeric" autocomplete="off" value="${v.sell_price}" data-in="pfCalc"></div>
+          ${costs ? html`<div class="field"><label for="pf-buy">Закупочная цена, сум</label><input class="input money" id="pf-buy" name="buy" inputmode="numeric" autocomplete="off" value="${v.buy_price}" data-in="pfCalc"></div>` : ''}
+          <div class="field${costs ? '' : ' wide'}"><label for="pf-sell">Розничная цена, сум</label><input class="input money" id="pf-sell" name="sell" inputmode="numeric" autocomplete="off" value="${v.sell_price}" data-in="pfCalc"></div>
           ${isNew ? html`<div class="field"><label for="pf-stock">Начальный остаток, шт</label><input class="input" id="pf-stock" name="stock" inputmode="numeric" autocomplete="off" value="${opts.after === 'income' ? 0 : v.stock}" placeholder="0"></div>` : ''}
           <div class="field${isNew ? '' : ' wide'}"><label for="pf-min">Мин. остаток, шт</label><input class="input" id="pf-min" name="min" inputmode="numeric" autocomplete="off" value="${v.min_stock}"></div>
         </div>
-        <p class="hint" id="pf-margin">${marginText(v.buy_price, v.sell_price)}</p>
+        ${costs ? html`<p class="hint" id="pf-margin">${marginText(v.buy_price, v.sell_price)}</p>` : ''}
         ${isNew ? (opts.after === 'income' ? html`<p class="hint">Товар появится в приходе — количество укажете там.</p>` : '') : html`<p class="hint">Остаток меняется только через продажу, приход, возврат и инвентаризацию.</p>`}
         <p class="err" id="pf-err" role="alert"></p>
         <button class="btn btn-primary btn-lg" type="submit">${isNew ? 'Добавить товар' : 'Сохранить'}</button>
@@ -1728,7 +1780,7 @@
       name,
       category: f.category,
       barcode: normCode(f.barcode) || null,
-      buy_price: parseMoney(f.buy),
+      buy_price: f.buy === undefined ? undefined : parseMoney(f.buy),
       sell_price: parseMoney(f.sell),
       min_stock: parseQty(f.min) || 0,
     };
@@ -1762,14 +1814,14 @@
       <button class="rm" data-act="incRm" data-id="${p.id}" aria-label="Убрать из прихода">${ic('trash', 'i-sm')}</button>
       <div class="cart-ctrl inc-ctrl">
         <label class="field"><span class="label">Кол-во, шт</span><input class="input sm" inputmode="numeric" autocomplete="off" value="${l.qty}" data-in="incQty" data-id="${p.id}"></label>
-        <label class="field"><span class="label">Закупка, сум</span><input class="input sm money" inputmode="numeric" autocomplete="off" value="${l.cost}" data-in="incCost" data-id="${p.id}"></label>
-        <span class="line-total" data-sum="${p.id}">${money(l.qty * l.cost)}</span>
+        ${can('costs') ? html`<label class="field"><span class="label">Закупка, сум</span><input class="input sm money" inputmode="numeric" autocomplete="off" value="${lineCost(l)}" data-in="incCost" data-id="${p.id}"></label>
+        <span class="line-total" data-sum="${p.id}">${money(l.qty * lineCost(l))}</span>` : ''}
       </div>
     </div>`;
   }
   function incTotals() {
     const lines = L.incomeDraft.lines.filter((l) => P(l.pid));
-    return { units: sum(lines, (l) => l.qty || 0), total: sum(lines, (l) => (l.qty || 0) * (l.cost || 0)), n: lines.length };
+    return { units: sum(lines, (l) => l.qty || 0), total: sum(lines, (l) => (l.qty || 0) * lineCost(l)), n: lines.length };
   }
   SCREENS.income = {
     title: 'Приход', keys: ['incomes'], catalog: true,
@@ -1786,12 +1838,12 @@
           <div class="search-row"><label class="search">${ic('search')}<input class="input" id="inc-q" type="search" enterkeyhint="done" autocomplete="off" placeholder="Штрих-код или название" value="${U.incQ}" data-in="incQ" data-enter="incEnter"></label><button class="icon-btn accent" data-act="scanIncome" aria-label="Сканировать камерой">${ic('scan')}</button></div>
         </div>
         <div class="suggest" id="inc-suggest">${suggestList(U.incQ, 'incAdd')}</div>
-        <button class="btn btn-ghost btn-sm" data-act="newProductIncome">${ic('plus', 'i-sm')}Новый товар, которого нет в каталоге</button>
+        ${can('products') ? html`<button class="btn btn-ghost btn-sm" data-act="newProductIncome">${ic('plus', 'i-sm')}Новый товар, которого нет в каталоге</button>` : ''}
       </section>
       <section class="card flush">
         <div class="card-h"><h2 class="sec-title">Товары в приходе</h2>${lines.length ? html`<button class="link" data-act="incClear">Очистить</button>` : ''}</div>
         <div class="rows">${lines.length ? lines.map(incLine) : empty('income', 'Найдите или отсканируйте товары, которые привёз поставщик')}</div>
-        ${lines.length ? html`<div class="row"><span class="row-main"><span class="row-title">Итого по приходу</span><span class="row-sub" id="inc-units">${t.n} ${plural(t.n, ['позиция', 'позиции', 'позиций'])} · ${pcs(t.units)}</span></span><span class="amt" id="inc-total">${money(t.total)}</span></div>
+        ${lines.length ? html`<div class="row"><span class="row-main"><span class="row-title">Итого по приходу</span><span class="row-sub" id="inc-units">${t.n} ${plural(t.n, ['позиция', 'позиции', 'позиций'])} · ${pcs(t.units)}</span></span>${can('costs') ? html`<span class="amt" id="inc-total">${money(t.total)}</span>` : ''}</div>
         <div class="row"><button class="btn btn-primary btn-lg btn-block" data-act="postIncome">${ic('check')}Провести приход</button></div>` : ''}
       </section>
       <section class="card flush">
@@ -1884,12 +1936,13 @@
   }
   function auditSummary() {
     const s = auditStats();
+    const cost = (sign, v) => (can('costs') ? ` · ${sign}${money(v)}` : '');
     return html`
       <div class="card-h"><h2 class="sec-title">Сверка остатков</h2><span class="sec-sub">проверено ${s.checked} из ${s.total}</span></div>
       <div class="progress" aria-hidden="true"><i data-grow="aud-progress" data-to="${pct(s.checked, s.total)}" style="width:${pct(s.checked, s.total)}%"></i></div>
       <div class="stat-table">
-        <span>Недостача</span><b class="${s.short ? 'bad' : ''}">${s.short ? `−${pcs(s.short)} · −${money(s.shortSum)}` : '—'}</b>
-        <span>Излишек</span><b class="${s.extra ? 'good' : ''}">${s.extra ? `+${pcs(s.extra)} · +${money(s.extraSum)}` : '—'}</b>
+        <span>Недостача</span><b class="${s.short ? 'bad' : ''}">${s.short ? '−' + pcs(s.short) + cost('−', s.shortSum) : '—'}</b>
+        <span>Излишек</span><b class="${s.extra ? 'good' : ''}">${s.extra ? '+' + pcs(s.extra) + cost('+', s.extraSum) : '—'}</b>
       </div>
       ${s.checked ? '' : html`<p class="hint">Пересчитайте товар на полке и введите факт. Каждое сканирование штрих-кода добавляет +1 к факту. При проведении сервер выставит остаток по факту.</p>`}`;
   }
@@ -1907,6 +1960,10 @@
     title: 'Инвентаризация', keys: ['audits'], catalog: true,
     view() {
       const hist = get('audits', '/audits?limit=6');
+      const done = html`<section class="card flush"><div class="card-h"><h2 class="sec-title">Проведённые инвентаризации</h2></div>
+        <div class="rows">${hist ? (hist.audits.length ? hist.audits.map(auditRow) : empty('audit', 'Инвентаризаций ещё не было')) : loadBox('audits', 2)}</div>
+      </section>`;
+      if (!can('audit')) return html`<p class="note">${ic('audit')}<span>Пересчёт товара проводит владелец. Здесь видны уже проведённые инвентаризации.</span></p>${done}`;
       return html`
       <section class="card" id="aud-sum">${auditSummary()}</section>
       <div class="search-row">
@@ -1919,13 +1976,11 @@
         <button class="chip${U.audDiff ? ' warn-on' : ''}" data-act="audDiff" aria-pressed="${String(U.audDiff)}">Только расхождения</button>
       </div>
       <section class="card flush" id="aud-list">${auditListCard()}</section>
-      <section class="card flush"><div class="card-h"><h2 class="sec-title">Проведённые инвентаризации</h2></div>
-        <div class="rows">${hist ? (hist.audits.length ? hist.audits.map(auditRow) : empty('audit', 'Инвентаризаций ещё не было')) : loadBox('audits', 2)}</div>
-      </section>`;
+      ${done}`;
     },
     bar() {
       const n = Object.keys(L.auditDraft.counts).filter((id) => P(id)).length;
-      if (!n) return '';
+      if (!n || !can('audit')) return '';
       return html`<div class="checkout-inner"><button class="btn" data-act="audReset">Сбросить</button><button class="btn btn-primary btn-lg" data-act="audPost">${ic('check')}Провести · ${n}</button></div>`;
     },
   };
@@ -1936,7 +1991,6 @@
     const f = x / p;
     return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
   }
-  const dayDate = (day) => new Date(day + 'T12:00:00');
   function seriesData(s) {
     const n = s.points.length;
     return s.points.map((pt) => {
@@ -1944,10 +1998,7 @@
         const h = pt.key.slice(11, 13);
         return { v: pt.value, x: h, tip: `${h}:00–${h}:59` };
       }
-      if (s.unit === 'day') {
-        const d = dayDate(pt.key);
-        return { v: pt.value, x: n <= 8 ? weekday(d) : String(d.getDate()), tip: `${fmtDate(d)}, ${weekday(d)}` };
-      }
+      if (s.unit === 'day') return { v: pt.value, x: n <= 8 ? weekday(pt.key) : String(Number(pt.key.slice(8))), tip: `${fmtDay(pt.key)}, ${weekday(pt.key)}` };
       const [y, m] = pt.key.split('-').map(Number);
       const d = new Date(y, m - 1, 1);
       return { v: pt.value, x: d.toLocaleDateString('ru-RU', { month: 'short' }).replace('.', ''), tip: d.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' }) };
@@ -1992,7 +2043,7 @@
       const r = get(key, '/reports?period=' + U.period);
       if (!r) return html`${seg}<section class="card">${loadBox(key, 4)}</section>`;
       const s = r.summary;
-      const range = r.period === 'today' ? fmtDate(dayDate(r.to), true) : `${fmtDate(dayDate(r.from), r.from.slice(0, 4) !== r.to.slice(0, 4))} — ${fmtDate(dayDate(r.to), true)}`;
+      const range = r.period === 'today' ? fmtDay(r.to, true) : `${fmtDay(r.from, r.from.slice(0, 4) !== r.to.slice(0, 4))} — ${fmtDay(r.to, true)}`;
       const pays = r.by_payment.map((x) => ({ key: x.payment, name: PAY[x.payment].name, lead: ic(PAY[x.payment].icon, 'i-sm'), v: x.value, sub: x.share_pct + '%' }));
       const sellers = r.by_seller.map((x) => ({ key: x.employee_id || 0, name: x.name, v: x.value, sub: `${x.checks} ${plural(x.checks, ['чек', 'чека', 'чеков'])}` }));
       const top = r.top.map((x, i) => ({ key: x.product_id || x.name, name: x.name, lead: html`<span class="rank">${i + 1}</span>`, v: x.value, sub: pcs(x.qty) }));
@@ -2004,8 +2055,8 @@
         <div class="kpi main"><span>Выручка</span><b>${sumVal(s.revenue, 'k-rev')}</b><small>продажи ${money(s.gross)}${s.refunds ? ` · возвраты −${money(s.refunds)} (${s.refunds_count})` : ' · возвратов нет'}</small></div>
         <div class="kpi"><span>Чеков</span><b>${cnt(s.checks, 'k-checks')}</b></div>
         <div class="kpi"><span>Продано единиц</span><b>${cnt(s.units, 'k-units')}</b></div>
-        <div class="kpi"><span>Средний чек</span><b>${sumVal(s.avg, 'k-avg')}</b></div>
-        <div class="kpi"><span>Валовая прибыль</span><b>${sumVal(s.profit, 'k-profit')}</b><small>${s.margin_pct != null ? 'маржа ' + s.margin_pct + '%' : ''}</small></div>
+        <div class="kpi${s.profit == null ? ' wide' : ''}"><span>Средний чек</span><b>${sumVal(s.avg, 'k-avg')}</b></div>
+        ${s.profit == null ? '' : html`<div class="kpi"><span>Валовая прибыль</span><b>${sumVal(s.profit, 'k-profit')}</b><small>${s.margin_pct != null ? 'маржа ' + s.margin_pct + '%' : ''}</small></div>`}
       </div>
       <section class="card"><div class="card-h"><h2 class="sec-title">${r.series.unit === 'hour' ? 'Выручка по часам' : r.series.unit === 'month' ? 'Выручка по месяцам' : 'Выручка по дням'}</h2><span class="sec-sub">с учётом возвратов</span></div>${chart(seriesData(r.series))}</section>
       <section class="card"><h2 class="sec-title">Способы оплаты</h2>${s.checks || s.refunds ? hbars(pays, 'pay') : empty('cash', 'Нет оплат за период')}</section>
@@ -2018,9 +2069,9 @@
         <div class="stat-table">
           <span>Позиций в каталоге</span><b>${w.positions}</b>
           <span>Единиц на складе</span><b>${pcs(w.units)}</b>
-          <span>Стоимость по закупке</span><b>${money(w.cost)}</b>
+          ${w.cost == null ? '' : html`<span>Стоимость по закупке</span><b>${money(w.cost)}</b>`}
           <span>Стоимость в рознице</span><b>${money(w.retail)}</b>
-          <span>Будущая наценка</span><b>${money(w.markup)}</b>
+          ${w.markup == null ? '' : html`<span>Будущая наценка</span><b>${money(w.markup)}</b>`}
         </div>
       </section>`;
     },
@@ -2041,7 +2092,12 @@
     } else if (e.type === 'inc') {
       title = 'Приход ' + incNo(e);
       sub = [e.supplier || 'без поставщика', who];
-      side = html`<span class="amt">+${pcs(e.units)}</span><span class="faint">${money(e.total)}</span>`;
+      side = html`<span class="amt">+${pcs(e.units)}</span>${e.total == null ? '' : html`<span class="faint">${money(e.total)}</span>`}`;
+    } else if (e.type === 'chg') {
+      const was = (k) => e.changes[k] && num(e.changes[k][0]);
+      title = `${e.action === 'delete' ? 'Товар удалён' : 'Товар изменён'}: ${e.name}`;
+      sub = [who, ...(e.action === 'delete' ? [] : Object.keys(e.changes).map((k) => fieldName(k).toLowerCase() + (k.endsWith('_price') ? ` ${was(k)} → ${num(e.changes[k][1])}` : '')))];
+      side = '';
     } else {
       title = 'Инвентаризация ' + audNo(e);
       sub = [who, 'проверено ' + e.checked];
@@ -2049,15 +2105,44 @@
     }
     return html`<button class="row" data-act="openDoc" data-type="${e.type}" data-id="${e.id}"><span class="row-ico ${e.type}">${ic(TYPE_ICON[e.type])}</span><span class="row-main"><span class="row-title">${title}</span><span class="row-sub">${[fmtTime(e.created_at), ...sub.filter(Boolean)].map((x) => html`<span>${x}</span>`)}</span></span><span class="row-side">${side}</span></button>`;
   }
+  // Первую страницу обновляет get(), следующие догружает кнопка «Показать ещё» и дописывает в J.entries.
+  const J_PAGE = 80;
+  const J = { key: '', first: null, entries: [], days: {}, counts: {}, total: 0 };
+  const jPath = (offset) => `/journal?type=${U.jType}&limit=${J_PAGE}&offset=${offset}&q=${encodeURIComponent(U.jQ)}`;
+  const jId = (e) => e.type + e.id;
+  function jReset() { Object.assign(J, { key: '', first: null, entries: [], days: {}, counts: {}, total: 0 }); }
   function journalData() {
-    const key = `journal:${U.jType}:${U.jQ}:${U.jLimit}`;
-    const fresh = get(key, `/journal?type=${U.jType}&limit=${U.jLimit}&q=${encodeURIComponent(U.jQ)}`);
-    if (fresh) U.jLast = fresh;
-    return { d: fresh || U.jLast, key, loading: !fresh };
+    const key = `journal:${U.jType}:${U.jQ}`;
+    const d = get(key, jPath(0));
+    if (d && d !== J.first) {
+      const loaded = J.key === key ? J.entries : [];
+      const known = new Set(loaded.map(jId));
+      const added = d.entries.filter((e) => !known.has(jId(e))).length;
+      // Догруженное остаётся, если новые записи встали только сверху. Иначе (учёт очистили, пришёл старый
+      // чек из офлайн-очереди, новых больше страницы) в списке была бы дыра — показываем его с начала.
+      const joins = added < d.entries.length && d.total === J.total + added;
+      const top = new Set(d.entries.map(jId));
+      J.entries = joins ? d.entries.concat(loaded.filter((e) => !top.has(jId(e)))) : d.entries;
+      J.days = joins ? Object.assign({}, J.days, d.days) : d.days;
+      Object.assign(J, { key, first: d, counts: d.counts, total: d.total });
+    }
+    return { d: J.first ? J : null, key, loading: J.key !== key && !failed(key) };
+  }
+  function jMore(el) {
+    return run(el, async () => {
+      const key = J.key;
+      const d = await api('GET', jPath(J.entries.length));
+      if (J.key !== key) return; // пока грузили, выбрали другой фильтр
+      const known = new Set(J.entries.map(jId));
+      J.entries = J.entries.concat(d.entries.filter((e) => !known.has(jId(e))));
+      J.days = Object.assign({}, J.days, d.days);
+      if (d.total !== J.total) invalidate('journal'); // за это время появились записи — обновится и начало списка
+      render();
+    });
   }
   function journalList() {
     const { d, key } = journalData();
-    if (!d) return loadBox(key, 6);
+    if (!d || failed(key)) return loadBox(key, 6);
     if (!d.entries.length) return empty('journal', 'Операций не найдено');
     const groups = [];
     for (const e of d.entries) {
@@ -2067,16 +2152,17 @@
     return html`${groups.map((g) => {
       const withMoney = g.items.some((e) => e.type === 'sale' || e.type === 'ret');
       const net = d.days[g.day] ? d.days[g.day].net : 0;
-      return html`<div class="day-h"><span>${dayLabel(dayDate(g.day))}</span>${withMoney ? html`<span>${signed(net)} сум</span>` : ''}</div>${g.items.map(jRow)}`;
+      return html`<div class="day-h"><span>${dayLabel(g.day)}</span>${withMoney ? html`<span>${signed(net)} сум</span>` : ''}</div>${g.items.map(jRow)}`;
     })}
     ${d.total > d.entries.length ? html`<div class="row"><button class="btn btn-block" data-act="jMore">Показать ещё · ${d.total - d.entries.length}</button></div>` : ''}`;
   }
   SCREENS.journal = {
     title: 'Журнал', keys: ['journal'],
+    enter: jReset,
     view() {
       const { d, loading } = journalData();
       const c = d ? d.counts : {};
-      const types = [['all', 'Все'], ['sale', 'Продажи'], ['inc', 'Приходы'], ['ret', 'Возвраты'], ['aud', 'Инвентаризации']];
+      const types = [['all', 'Все'], ['sale', 'Продажи'], ['inc', 'Приходы'], ['ret', 'Возвраты'], ['aud', 'Инвентаризации'], ...(isOwner() ? [['chg', 'Товары и цены']] : [])];
       return html`
       <label class="search"><span class="sr-only">Поиск по журналу</span>${ic('search')}<input class="input" id="j-q" type="search" enterkeyhint="search" autocomplete="off" placeholder="№ чека, покупатель, товар, сотрудник" value="${U.jQText}" data-in="jQ"></label>
       <div class="chips">${types.map(([k, l]) => html`<button class="chip${U.jType === k ? ' on' : ''}" data-act="jType" data-v="${k}">${l}${c[k] != null ? html` <span class="count">${c[k]}</span>` : ''}</button>`)}</div>
@@ -2117,7 +2203,8 @@
       const stats = [['Сегодня', d.stats.today], ['7 дней', d.stats.week], ['30 дней', d.stats.month]];
       openSheet(html`${sheetHead(x.name, ROLES[x.role] + (x.active ? '' : ' · отключён'))}
         <div class="sheet-body">
-          <div class="stat-table"><span>Телефон</span><b class="selectable">${x.phone || '—'}</b></div>
+          ${x.login_blocked ? html`<p class="note warn">${ic('alert')}<span>PIN подбирали с чужих устройств — вход с новых телефонов закрыт на сутки. На своём телефоне сотрудник входит как обычно. Чтобы открыть вход сразу, смените ему PIN.</span></p>` : ''}
+          ${x.phone === undefined ? '' : html`<div class="stat-table"><span>Телефон</span><b class="selectable">${x.phone || '—'}</b>${isOwner() && x.role !== 'owner' ? RIGHTS.map(([k, name]) => html`<span>${name}</span><b>${x.rights[k] ? 'да' : 'нет'}</b>`) : ''}</div>`}
           <div class="kpis three">${stats.map(([l, c]) => html`<div class="kpi"><span>${l}</span><b>${compact(c.sum)}</b><small>${c.checks} ${plural(c.checks, ['чек', 'чека', 'чеков'])}</small></div>`)}</div>
           <div class="btn-row">
             ${x.active && D.me && x.id !== D.me.id ? html`<button class="btn btn-primary" data-act="switchTo" data-id="${x.id}">${ic('swap')}Встать на кассу</button>` : ''}
@@ -2131,13 +2218,17 @@
     });
   }
   function empForm(e) {
-    const v = e || { name: '', role: 'seller', phone: '+998 ' };
+    const v = e || { name: '', role: 'seller', phone: '+998 ', rights: {} };
+    const self = e && e.id === D.me.id; // роль самому себе не меняют: иначе можно остаться без владельца
     openSheet(html`${sheetHead(e ? 'Изменить сотрудника' : 'Новый сотрудник', e ? '' : 'Сотрудник входит в кассу по своему PIN')}
       <form class="sheet-body" data-submit="saveEmp" data-id="${e ? e.id : ''}" novalidate>
         <div class="field"><label for="ef-name">Имя и фамилия</label><input class="input" id="ef-name" name="name" maxlength="60" autocomplete="off" value="${v.name}" placeholder="Например, Мадина Алиева"></div>
-        <div class="field"><label for="ef-role">Роль</label><select class="select" id="ef-role" name="role">${Object.entries(ROLES).map(([k, l]) => html`<option value="${k}"${raw(v.role === k ? ' selected' : '')}>${l}</option>`)}</select></div>
+        <div class="field"><label for="ef-role">Роль</label><select class="select" id="ef-role" name="role" data-ch="empRole"${raw(self ? ' disabled' : '')}>${Object.entries(ROLES).map(([k, l]) => html`<option value="${k}"${raw(v.role === k ? ' selected' : '')}>${l}</option>`)}</select></div>
         <div class="field"><label for="ef-phone">Телефон</label><input class="input" id="ef-phone" name="phone" type="tel" maxlength="20" autocomplete="off" value="${v.phone || ''}"></div>
         <div class="field"><label for="ef-pin">${e ? 'Новый PIN (если нужно сменить)' : 'PIN для входа, 4–6 цифр'}</label><input class="input" id="ef-pin" name="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password"></div>
+        <fieldset class="field" id="ef-rights"${raw(v.role === 'owner' ? ' hidden' : '')}><legend class="label">Продавцу можно</legend>
+          ${RIGHTS.map(([k, name, about]) => html`<label class="check"><input type="checkbox" name="can_${k}"${raw(v.rights[k] === false ? '' : ' checked')}><span>${name}<small class="hint">${about}</small></span></label>`)}
+        </fieldset>
         <p class="err" id="ef-err" role="alert"></p>
         <button class="btn btn-primary btn-lg" type="submit">${e ? 'Сохранить' : 'Добавить сотрудника'}</button>
       </form>`);
@@ -2181,7 +2272,7 @@
     return html`<section class="card">
       <div class="card-h"><div><h2 class="sec-title">${p.name}</h2><div class="sec-sub">${catOf(p).name}</div></div>${stockPill(p)}</div>
       <div class="barcode">${barcodeSVG(p.barcode)}</div>
-      <div class="stat-table"><span>Остаток</span><b>${pcs(p.stock)}</b><span>Розничная цена</span><b>${money(p.sell_price)}</b><span>Закупочная цена</span><b>${money(p.buy_price)}</b></div>
+      <div class="stat-table"><span>Остаток</span><b>${pcs(p.stock)}</b><span>Розничная цена</span><b>${money(p.sell_price)}</b>${p.buy_price == null ? '' : html`<span>Закупочная цена</span><b>${money(p.buy_price)}</b>`}</div>
       <div class="btn-row">
         <button class="btn btn-primary" data-act="sellNow" data-id="${p.id}"${raw(p.stock <= 0 ? ' disabled' : '')}>${ic('cart')}Продать</button>
         <button class="btn" data-act="incomeFor" data-id="${p.id}">${ic('income')}Приход</button>
@@ -2205,7 +2296,7 @@
       ${code ? (p ? scanResult(p) : html`<section class="card">
         <div class="card-h"><h2 class="sec-title">Товар не найден</h2><span class="mono sec-sub">${code}</span></div>
         <p class="sec-sub">Такого штрих-кода нет в каталоге.</p>
-        ${validEan(code) ? html`<button class="btn btn-primary" data-act="newProductCode" data-code="${code}">${ic('plus')}Создать товар с этим кодом</button>` : html`<p class="hint">Код не похож на EAN-13 — проверьте цифры.</p>`}
+        ${!validEan(code) ? html`<p class="hint">Код не похож на EAN-13 — проверьте цифры.</p>` : can('products') ? html`<button class="btn btn-primary" data-act="newProductCode" data-code="${code}">${ic('plus')}Создать товар с этим кодом</button>` : html`<p class="hint">Новые товары добавляет владелец.</p>`}
       </section>`) : ''}`;
     },
   };
@@ -2240,7 +2331,7 @@
     const priceDiff = s.client_total != null ? s.total - s.client_total : 0;
     const offlineNote = s.synced_at ? html`<div class="note ${s.conflict ? 'warn' : ''}">${ic(s.conflict ? 'alert' : 'offline')}<span>
         Пробит без связи ${fmtDT(s.created_at)}, отправлен на сервер ${fmtDT(s.synced_at)}.
-        ${short ? ` На складе не хватило ${pcs(short)} — остаток списан до нуля; сверьте остатки инвентаризацией или проведите приход.` : ''}
+        ${short ? ` На складе не хватило ${pcs(short)} — остаток списан до нуля. Пересчитайте товар инвентаризацией, чтобы учёт сошёлся.` : ''}
         ${priceDiff ? ` На устройстве сумма была ${money(s.client_total)}, по ценам сервера — ${money(s.total)}.` : ''}</span></div>` : '';
     openSheet(html`${head}
       <div class="sheet-body">
@@ -2352,8 +2443,8 @@
     openSheet(html`${sheetHead('Приход ' + incNo(d), fmtDT(d.created_at))}
       <div class="sheet-body">
         <div class="stat-table"><span>Поставщик</span><b>${d.supplier || '—'}</b><span>Принял</span><b>${nameOf(d.employee)}</b><span>Товаров</span><b>${pcs(d.units)}</b></div>
-        <section class="card flush"><div class="rows">${d.items.map((i) => html`<button class="row" data-act="openProduct" data-id="${i.product_id || ''}"${raw(i.product_id ? '' : ' disabled')}><span class="row-main"><span class="row-title">${i.name}</span><span class="row-sub"><span>${i.qty} шт × ${num(i.cost)}</span></span></span><span class="amt">${num(i.sum)}</span></button>`)}</div></section>
-        <div class="totals-row big"><span>Сумма закупки</span><span class="num">${money(d.total)}</span></div>
+        <section class="card flush"><div class="rows">${d.items.map((i) => html`<button class="row" data-act="openProduct" data-id="${i.product_id || ''}"${raw(i.product_id ? '' : ' disabled')}><span class="row-main"><span class="row-title">${i.name}</span>${i.cost == null ? '' : html`<span class="row-sub"><span>${i.qty} шт × ${num(i.cost)}</span></span>`}</span><span class="amt">${i.cost == null ? pcs(i.qty) : num(i.sum)}</span></button>`)}</div></section>
+        ${d.total == null ? '' : html`<div class="totals-row big"><span>Сумма закупки</span><span class="num">${money(d.total)}</span></div>`}
         <button class="btn" data-act="closeSheet">Закрыть</button>
       </div>`);
   }
@@ -2364,19 +2455,42 @@
     }
     const a = aOrId;
     const diffs = a.items.filter((i) => i.diff !== 0);
+    const total = (sign, qty, cost) => (qty ? sign + pcs(qty) + (cost == null ? '' : ` · ${sign}${money(cost)}`) : '—');
     openSheet(html`${sheetHead('Инвентаризация ' + audNo(a), fmtDT(a.created_at))}
       <div class="sheet-body">
         <div class="stat-table">
           <span>Провёл</span><b>${nameOf(a.employee)}</b>
           <span>Проверено позиций</span><b>${a.checked}</b>
           <span>Совпало</span><b>${a.matched}</b>
-          <span>Недостача</span><b class="${a.shortage_sum ? 'bad' : ''}">${a.shortage_sum ? '−' + money(a.shortage_sum) : '—'}</b>
-          <span>Излишек</span><b class="${a.surplus_sum ? 'good' : ''}">${a.surplus_sum ? '+' + money(a.surplus_sum) : '—'}</b>
+          <span>Недостача</span><b class="${a.shortage_qty ? 'bad' : ''}">${total('−', a.shortage_qty, a.shortage_sum)}</b>
+          <span>Излишек</span><b class="${a.surplus_qty ? 'good' : ''}">${total('+', a.surplus_qty, a.surplus_sum)}</b>
         </div>
         <section class="card flush"><div class="card-h"><h3 class="sec-title">Расхождения</h3></div>
           <div class="rows">${diffs.length ? diffs.map((i) => html`<div class="row"><span class="row-main"><span class="row-title">${i.name}</span><span class="row-sub"><span>учёт ${i.expected} → факт ${i.actual}</span></span></span><span class="amt ${i.diff > 0 ? 'plus' : 'minus'}">${signed(i.diff)} шт</span></div>`) : empty('check', 'Все остатки совпали с учётом')}</div>
         </section>
         <button class="btn" data-act="closeSheet">Закрыть</button>
+      </div>`);
+  }
+
+  // Правки карточек товаров (видит владелец): сервер хранит, что было и что стало.
+  const FIELDS = {
+    name: ['Название'], barcode: ['Штрих-код'], category: ['Категория', (v) => catOf({ category: v }).name],
+    buy_price: ['Закупочная цена', money], sell_price: ['Розничная цена', money],
+    stock: ['Остаток', pcs], min_stock: ['Минимальный остаток', pcs],
+  };
+  const fieldName = (k) => (FIELDS[k] || [k])[0];
+  function openChangeDoc(id) {
+    const e = J.entries.find((x) => x.type === 'chg' && x.id === Number(id));
+    if (!e) return;
+    const gone = e.action === 'delete';
+    const show = (k, v) => (v == null ? '—' : FIELDS[k] && FIELDS[k][1] ? FIELDS[k][1](v) : String(v));
+    openSheet(html`${sheetHead(gone ? 'Товар удалён' : 'Товар изменён', fmtDT(e.created_at))}
+      <div class="sheet-body">
+        <div class="stat-table"><span>Товар</span><b>${e.name}</b><span>${gone ? 'Удалил' : 'Изменил'}</span><b>${nameOf({ name: e.employee })}</b></div>
+        <section class="card flush"><div class="card-h"><h3 class="sec-title">${gone ? 'Что было в карточке' : 'Что изменилось'}</h3></div>
+          <div class="rows">${Object.entries(e.changes).map(([k, [was, now]]) => html`<div class="row"><span class="row-main"><span class="row-sub">${fieldName(k)}</span><span class="row-title">${gone ? show(k, was) : `${show(k, was)} → ${show(k, now)}`}</span></span></div>`)}</div>
+        </section>
+        <div class="btn-row">${P(e.product_id) ? html`<button class="btn" data-act="openProduct" data-id="${e.product_id}">${ic('box')}Карточка товара</button>` : ''}<button class="btn" data-act="closeSheet">Закрыть</button></div>
       </div>`);
   }
 
@@ -2404,7 +2518,8 @@
     refreshPin();
     try {
       if (D.me && myQueue().length) await syncQueue(true); // чеки прежнего сотрудника уходят под его входом
-      const r = await api('POST', '/login', { employee_id: st.pick, pin: st.pin, store_id: D.me ? D.store.id : deviceStore() });
+      const r = await api('POST', '/login', { employee_id: st.pick, pin: st.pin, store_id: D.me ? D.store.id : deviceStore(), device: DEVICE[st.pick] });
+      rememberDevice(r);
       const old = TOKEN;
       setToken(r.token);
       if (old && old !== r.token) {
@@ -2427,6 +2542,7 @@
       <div class="sheet-body"><div class="emp-grid">${D.employees.filter((e) => e.active).map(empTile)}</div><div id="pin-area">${U.pin.pick ? pinPad() : ''}</div></div>`);
   }
   async function startSession() {
+    sessionSeq++;
     cache.clear();
     NET.fromSnapshot = false;
     let b;
@@ -2445,7 +2561,7 @@
     U.pin = { pick: null, pin: '', err: '' };
     U.seenSale = undefined;
     U.refSale = null;
-    U.jLast = null;
+    jReset();
     closeSheet();
     lastRoute = null;
     render();
@@ -2453,6 +2569,7 @@
     setTimeout(() => syncQueue(), 300);
   }
   function signOut(msg) {
+    sessionSeq++;
     lsSet(SNAP_KEY, null);
     setToken(null);
     D.me = null;
@@ -2489,7 +2606,7 @@
     </section>`;
   }
   // Простые PIN отклоняет сервер; здесь та же проверка, чтобы подсказать сразу.
-  const COMMON_PINS = ['1212', '1122', '2580', '0852', '6969', '1004', '2000', '1010', '2001', '1313', '7777777', '121212', '112233', '123123', '654321', '696969'];
+  const COMMON_PINS = ['1212', '1122', '2580', '0852', '6969', '1004', '2000', '1010', '2001', '1313', '121212', '112233', '123123', '654321', '696969'];
   function pinProblem(pin) {
     if (!/^\d{4,6}$/.test(pin)) return 'PIN — от 4 до 6 цифр';
     const d = pin.split('').map(Number);
@@ -2592,6 +2709,7 @@
       window.scrollTo(0, 0);
       (scr.keys || []).forEach((k) => invalidate(k));
       if (scr.catalog) refreshCatalog();
+      if (scr.enter) scr.enter();
     }
     // при обновлении данных с сервера сохраняем фокус и курсор в поле ввода
     const active = document.activeElement;
@@ -2673,12 +2791,15 @@
   }
 
   // ---------------------------------------------------------------- Обработчики
-  const lookupPrompt = (code, after) => confirmBox({
-    title: 'Товар не найден',
-    text: `Штрих-кода ${code} нет в каталоге. Создать новый товар с этим кодом?`,
-    ok: 'Создать товар',
-    onOk: () => productForm(null, { barcode: code, after }),
-  });
+  function lookupPrompt(code, after) {
+    if (!can('products')) { toast(`Штрих-кода ${code} нет в каталоге. Новые товары добавляет владелец`, 'bad'); return; }
+    confirmBox({
+      title: 'Товар не найден',
+      text: `Штрих-кода ${code} нет в каталоге. Создать новый товар с этим кодом?`,
+      ok: 'Создать товар',
+      onOk: () => productForm(null, { barcode: code, after }),
+    });
+  }
 
   const ACT = {
     nav(el) {
@@ -2725,6 +2846,7 @@
       run(el, async () => {
         const code = $('#su-code');
         const r = await api('POST', '/setup', { demo: true, setup_code: code ? code.value.trim() : null });
+        rememberDevice(r);
         setToken(r.token);
         await startSession();
         toast('Демо-магазин загружен. PIN владельца — 1111', 'ok');
@@ -2815,7 +2937,7 @@
     openProduct(el) { if (el.dataset.id) openProduct(el.dataset.id); },
     openEmp(el) { openEmp(el.dataset.id); },
     openDoc(el) {
-      ({ sale: openReceipt, ret: openReturnDoc, inc: openIncomeDoc, aud: openAuditDoc })[el.dataset.type](el.dataset.id);
+      ({ sale: openReceipt, ret: openReturnDoc, inc: openIncomeDoc, aud: openAuditDoc, chg: openChangeDoc })[el.dataset.type](el.dataset.id);
     },
 
     // касса
@@ -2925,7 +3047,7 @@
         title: 'Сканирование прихода', continuous: true,
         onCode(code) {
           const p = byCode(code);
-          if (!p) return { ok: false, msg: `Не найден: ${code}. Создайте товар в приходе.` };
+          if (!p) return { ok: false, msg: `Не найден: ${code}. ${can('products') ? 'Создайте товар в приходе.' : 'Новые товары добавляет владелец.'}` };
           addIncomeLine(p.id);
           render();
           const l = L.incomeDraft.lines.find((x) => x.pid === p.id);
@@ -3016,8 +3138,8 @@
 
     // отчёты и журнал
     period(el) { U.period = el.dataset.v; render(); },
-    jType(el) { U.jType = el.dataset.v; U.jLimit = 80; U.enter = true; render(); },
-    jMore() { U.jLimit += 80; render(); },
+    jType(el) { U.jType = el.dataset.v; U.enter = true; render(); },
+    jMore,
 
     // сотрудники (владелец)
     newEmp() { empForm(null); },
@@ -3040,10 +3162,12 @@
 
     // данные (владелец)
     resetDemo() {
+      const n = Q.length;
       confirmBox({
-        title: 'Загрузить демо заново?', text: 'Все товары, чеки, документы и сотрудники на сервере будут заменены примером магазина. Войти можно будет по демо-PIN: владелец 1111.', ok: 'Загрузить демо', danger: true,
+        title: 'Загрузить демо заново?', text: 'Все товары, чеки, документы и сотрудники на сервере будут заменены примером магазина. Войти можно будет по демо-PIN: владелец 1111.' + (n ? ` Неотправленные чеки на этом устройстве (${n}) удалятся.` : ''), ok: 'Загрузить демо', danger: true,
         onOk: () => run(null, async () => {
           await api('POST', '/data/demo');
+          dropQueue();
           L = freshDrafts();
           saveLocal();
           signOut('Загружен демо-магазин. PIN владельца — 1111, продавцов — 2222, 3333, 4444.');
@@ -3051,16 +3175,18 @@
       });
     },
     wipeData() {
+      const n = Q.filter((e) => e.store_id === D.store.id).length;
       confirmBox({
-        title: 'Начать с чистого листа?', text: 'На сервере удалятся все товары, чеки, приходы, возвраты и инвентаризации. Сотрудники и название магазина останутся.', ok: 'Удалить всё', danger: true,
+        title: 'Начать с чистого листа?', text: 'На сервере удалятся все товары, чеки, приходы, возвраты и инвентаризации. Сотрудники и название магазина останутся.' + (n ? ` Неотправленные чеки этого магазина на устройстве (${n}) удалятся.` : ''), ok: 'Удалить всё', danger: true,
         onOk: () => run(null, async () => {
           await api('POST', '/data/wipe');
+          dropQueue(D.store.id);
           L = freshDrafts();
           saveLocal();
           D.store.is_demo = false;
           setProducts([]);
           D.popular = [];
-          invalidate();
+          cache.clear(); // прежние цифры больше не нужны даже на время загрузки
           go('home');
           toast('Учёт очищен — добавьте свои товары', 'ok');
         }),
@@ -3096,7 +3222,7 @@
       setHTML($('#change'), changeText());
     },
     prodQ(el) { U.prodQ = el.value; setHTML($('#plist'), productList()); },
-    pfCalc() { setHTML($('#pf-margin'), marginText($('#pf-buy').value, $('#pf-sell').value)); },
+    pfCalc() { if ($('#pf-buy')) setHTML($('#pf-margin'), marginText($('#pf-buy').value, $('#pf-sell').value)); },
     pfCode: codeHint,
     incSup(el) { L.incomeDraft.supplier = el.value; saveLocal(); },
     incQ(el) { U.incQ = el.value; setHTML($('#inc-suggest'), suggestList(U.incQ, 'incAdd')); },
@@ -3107,7 +3233,7 @@
       if (!l) return;
       l[field] = field === 'qty' ? parseQty(el.value) || 0 : parseMoney(el.value);
       saveLocal();
-      setHTML($(`[data-sum="${l.pid}"]`), money(l.qty * l.cost));
+      setHTML($(`[data-sum="${l.pid}"]`), money(l.qty * lineCost(l)));
       const t = incTotals();
       setHTML($('#inc-total'), money(t.total));
       setHTML($('#inc-units'), `${t.n} ${plural(t.n, ['позиция', 'позиции', 'позиций'])} · ${pcs(t.units)}`);
@@ -3136,13 +3262,13 @@
       clearTimeout(jTimer);
       jTimer = setTimeout(() => {
         U.jQ = U.jQText.trim();
-        U.jLimit = 80;
         render();
       }, 300);
     },
   };
 
   const CH = {
+    empRole(el) { $('#ef-rights').hidden = el.value === 'owner'; },
     cartQtySet(el) { setCartQty(el.dataset.id, parseQty(el.value) || 0); },
     loginStore(el) {
       lsSet(STORE_KEY, el.value);
@@ -3214,7 +3340,7 @@
     refFind() { ACT.refFind(null); },
     scanLookup() { ACT.scanLookup(); },
     scanManual(el) { const v = el.value; el.value = ''; Scan.hit(v, true); },
-    pfCodeEnter() { codeHint(); const n = $('#pf-buy'); if (n) n.focus(); },
+    pfCodeEnter() { codeHint(); const n = $('#pf-buy') || $('#pf-sell'); if (n) n.focus(); },
   };
 
   const SUBMIT = {
@@ -3227,13 +3353,19 @@
       if (!name) { errEl.textContent = 'Введите имя сотрудника'; return; }
       const pin = String(f.pin || '').trim();
       if ((!id || pin) && pinProblem(pin)) { errEl.textContent = pinProblem(pin); return; }
-      const payload = { name, role: f.role, phone: String(f.phone || '').trim(), pin: pin || null };
+      const self = !!D.me && D.me.id === Number(id);
+      const role = self ? D.me.role : f.role;
+      const payload = { name, role, phone: String(f.phone || '').trim(), pin: pin || null };
+      if (role === 'seller') payload.rights = Object.fromEntries(RIGHTS.map(([k]) => [k, `can_${k}` in f]));
       run(form.querySelector('[type="submit"]'), async () => {
         try {
           const r = id ? await api('PUT', '/employees/' + id, payload) : await api('POST', '/employees', payload);
           const others = D.employees.filter((x) => x.id !== r.employee.id);
           D.employees = [...others, r.employee].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
-          if (D.me && D.me.id === r.employee.id) D.me = r.employee;
+          if (self) {
+            D.me = r.employee;
+            if (pin) refreshSession(); // с новым PIN прежний ключ устройства не действует — берём новый
+          }
           invalidate('staff');
           closeSheet();
           render();
@@ -3288,6 +3420,7 @@
       run(form.querySelector('[type="submit"]'), async () => {
         try {
           const r = await api('POST', '/setup', { store_name: f.store_name, owner_name: f.owner_name, pin, setup_code: String(f.setup_code || '').trim() || null });
+          rememberDevice(r);
           setToken(r.token);
           await startSession();
           toast('Магазин создан. Добавьте товары и продавцов', 'ok');
@@ -3360,11 +3493,11 @@
       closeSheet();
       render();
     });
-    // вернулись в приложение — подтягиваем свежие данные (продажи с других телефонов) и отправляем очередь
+    // вернулись в приложение — подтягиваем свежие данные (продажи с других телефонов, права) и отправляем очередь
     document.addEventListener('visibilitychange', () => {
       if (document.hidden || !D.me) return;
       invalidate();
-      refreshCatalog(true);
+      refreshSession();
       render();
       heartbeat();
     });

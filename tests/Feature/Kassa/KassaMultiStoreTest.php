@@ -155,6 +155,25 @@ class KassaMultiStoreTest extends TestCase
         $this->assertContains('Сардор', array_column($this->getJson('/api/kassa/employees')->json('employees'), 'name'));
     }
 
+    public function test_employee_who_left_the_store_keeps_the_name_in_its_old_documents(): void
+    {
+        $p = $this->makeProduct(['name' => 'Стекло', 'stock' => 5], $this->a);
+        $partner = Employee::create(['name' => 'Партнёр', 'role' => 'owner', 'pin' => '9184']);
+        $this->loginAs($partner, '9184', $this->a);
+        $sale = $this->postJson('/api/kassa/sales', ['items' => [['product_id' => $p->id, 'qty' => 1]], 'payment' => 'card'])->assertCreated()->json('sale.id');
+
+        // владелец в другом магазине делает партнёра продавцом — теперь тот числится там
+        $this->loginAs($this->owner, '5728', $this->b);
+        $this->putJson("/api/kassa/employees/{$partner->id}", ['name' => 'Партнёр', 'role' => 'seller'])->assertOk();
+        $this->assertSame($this->b->id, $partner->fresh()->store_id);
+
+        $this->loginAs($this->owner, '5728', $this->a);
+        $this->getJson("/api/kassa/sales/{$sale}")->assertOk()->assertJsonPath('sale.employee.name', 'Партнёр');
+        $this->getJson('/api/kassa/reports?period=today')->assertOk()->assertJsonPath('by_seller.0.name', 'Партнёр');
+        $this->getJson("/api/kassa/products/{$p->id}")->assertOk()->assertJsonPath('moves.0.employee', 'Партнёр');
+        $this->getJson('/api/kassa/journal?q=партн')->assertOk()->assertJsonPath('total', 1)->assertJsonPath('entries.0.employee', 'Партнёр');
+    }
+
     public function test_owner_sees_summary_across_all_stores(): void
     {
         $pa = $this->makeProduct(['sell_price' => 30000, 'buy_price' => 10000, 'stock' => 10], $this->a);

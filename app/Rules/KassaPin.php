@@ -11,7 +11,7 @@ use Illuminate\Contracts\Validation\ValidationRule;
  */
 class KassaPin implements ValidationRule
 {
-    private const COMMON = ['1212', '1122', '2580', '0852', '6969', '1004', '2000', '1010', '2001', '1313', '7777777', '121212', '112233', '123123', '654321', '696969'];
+    private const COMMON = ['1212', '1122', '2580', '0852', '6969', '1004', '2000', '1010', '2001', '1313', '121212', '112233', '123123', '654321', '696969'];
 
     public function validate(string $attribute, mixed $value, Closure $fail): void
     {

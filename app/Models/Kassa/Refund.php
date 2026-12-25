@@ -32,8 +32,9 @@ class Refund extends Model
         return $this->belongsTo(Sale::class, 'sale_id');
     }
 
+    /** Кто провёл документ — даже если сейчас этот сотрудник работает в другом магазине. */
     public function employee()
     {
-        return $this->belongsTo(Employee::class, 'employee_id');
+        return $this->belongsTo(Employee::class, 'employee_id')->withoutGlobalScopes();
     }
 }

@@ -13,6 +13,7 @@ use DateTimeInterface;
  *
  * Для каждого товара берётся ряд «продано штук за день» за последние HISTORY_DAYS полных дней
  * (сегодняшний неполный день не учитывается; для нового товара ряд начинается со дня его создания).
+ * Возвращённое спросом не считается: вычитается из дня, когда было продано, и не сбрасывает срок без продаж.
  *  - Скользящее среднее: avg = среднее ряда (окно 28 дней сдвигается каждый день), avg_7 — за последние 7 дней.
  *  - Тренд: наклон прямой по методу наименьших квадратов (шт/день за день). Учитывается, если в ряду
  *    не меньше MIN_TREND_DAYS дней, иначе тренд = 0.
@@ -214,13 +215,13 @@ class KassaForecastService
     {
         $today = Clock::today();
         $from = $today->subDays(self::HISTORY_DAYS);
-        $rows = SaleItem::join('kassa_sales', 'kassa_sales.id', '=', 'kassa_sale_items.sale_id')
+        $rows = SaleItem::withReturned()->join('kassa_sales', 'kassa_sales.id', '=', 'kassa_sale_items.sale_id')
             ->where('kassa_sales.created_at', '>=', Clock::toDb($from))
             ->where('kassa_sales.created_at', '<', Clock::toDb($today))
             ->whereNotNull('kassa_sale_items.product_id')
             ->when($productId, fn ($q) => $q->where('kassa_sale_items.product_id', $productId))
             ->toBase()
-            ->select(['kassa_sale_items.product_id as pid', 'kassa_sales.created_at as at', 'kassa_sale_items.qty as qty'])
+            ->selectRaw('kassa_sale_items.product_id as pid, kassa_sales.created_at as at, '.SaleItem::NET_QTY.' as qty')
             ->cursor();
 
         $out = [];
@@ -236,11 +237,12 @@ class KassaForecastService
         return $out;
     }
 
-    /** Время последней продажи каждого товара (за всё время). */
+    /** Время последней продажи каждого товара за всё время; полностью возвращённые продажи не считаются. */
     private function lastSales(): array
     {
-        return SaleItem::join('kassa_sales', 'kassa_sales.id', '=', 'kassa_sale_items.sale_id')
+        return SaleItem::withReturned()->join('kassa_sales', 'kassa_sales.id', '=', 'kassa_sale_items.sale_id')
             ->whereNotNull('kassa_sale_items.product_id')
+            ->whereRaw(SaleItem::NET_QTY.' > 0')
             ->groupBy('kassa_sale_items.product_id')
             ->toBase()
             ->selectRaw('kassa_sale_items.product_id as pid, MAX(kassa_sales.created_at) as last_at')

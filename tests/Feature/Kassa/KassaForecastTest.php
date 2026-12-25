@@ -5,6 +5,7 @@ namespace Tests\Feature\Kassa;
 use App\Models\Kassa\Employee;
 use App\Models\Kassa\Store;
 use App\Services\Kassa\KassaForecastService as F;
+use App\Services\Kassa\KassaService;
 use App\Support\Kassa\Clock;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -144,6 +145,33 @@ class KassaForecastTest extends TestCase
             ->assertJsonPath('totals.dead', 0);
         $this->assertFalse(in_array($fresh->id, array_column($res->json('dead'), 'product_id'), true));
         $this->assertFalse(in_array($empty->id, array_column($res->json('dead'), 'product_id'), true));
+    }
+
+    public function test_returned_goods_are_not_demand(): void
+    {
+        $p = $this->oldProduct(40, ['name' => 'Стекло', 'stock' => 50]);
+        $this->dailySales($p, 1);
+        $bulk = $this->pastSale($p, 28, Clock::today()->subDays(3)->setTime(12, 0)); // купили партию и вернули её целиком
+        $stale = $this->oldProduct(60, ['name' => 'Чехол', 'stock' => 4, 'buy_price' => 10000]);
+        $returned = $this->pastSale($stale, 3, Clock::today()->subDays(2)->setTime(12, 0));
+        $partly = $this->oldProduct(60, ['name' => 'Кабель', 'stock' => 4]);
+        $half = $this->pastSale($partly, 2, Clock::today()->subDays(2)->setTime(12, 0));
+        foreach ([[$bulk, 28], [$returned, 3], [$half, 1]] as [$sale, $qty]) {
+            app(KassaService::class)->refund($this->owner, $sale, [['sale_item_id' => $sale->items()->first()->id, 'qty' => $qty]], 'Передумал');
+        }
+
+        $this->loginAs($this->owner, '5728');
+        $this->getJson("/api/kassa/products/{$p->id}")->assertOk()
+            ->assertJsonPath('forecast.per_day', 1)
+            ->assertJsonPath('sold_30d.qty', 28)
+            ->assertJsonPath('sold_30d.sum', 28 * 25000);
+
+        // полностью возвращённая продажа не делает товар ходовым, частичная — делает
+        $dead = $this->getJson('/api/kassa/forecasts')->assertOk()->json('dead');
+        $this->assertSame(['Чехол'], array_column($dead, 'name'));
+        $this->assertSame(60, $dead[0]['idle_days']);
+        $this->assertNull($dead[0]['last_sale_at']);
+        $this->assertSame([$p->id, $partly->id, $stale->id], $this->getJson('/api/kassa/products')->json('popular'));
     }
 
     public function test_dashboard_widget_and_product_card_show_the_forecast(): void

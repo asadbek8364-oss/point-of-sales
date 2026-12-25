@@ -14,9 +14,18 @@ class Employee extends Model
 {
     public const ROLES = ['owner', 'seller'];
 
+    /**
+     * Права продавца, которые включает и выключает владелец (колонки can_*):
+     * products — добавлять товары и менять цены, audit — проводить инвентаризацию,
+     * costs — видеть закупочные цены и прибыль.
+     */
+    public const RIGHTS = ['products', 'audit', 'costs'];
+
     protected $table = 'kassa_employees';
 
-    protected $fillable = ['name', 'role', 'phone', 'pin', 'active', 'store_id'];
+    protected $fillable = ['name', 'role', 'phone', 'pin', 'active', 'store_id', 'can_products', 'can_audit', 'can_costs'];
+
+    protected $attributes = ['can_products' => true, 'can_audit' => true, 'can_costs' => true];
 
     protected $hidden = ['pin'];
 
@@ -24,6 +33,9 @@ class Employee extends Model
         'active' => 'boolean',
         'pin' => 'hashed',
         'store_id' => 'integer',
+        'can_products' => 'boolean',
+        'can_audit' => 'boolean',
+        'can_costs' => 'boolean',
     ];
 
     protected static function booted(): void
@@ -45,6 +57,18 @@ class Employee extends Model
     public function isOwner(): bool
     {
         return $this->role === 'owner';
+    }
+
+    /** Есть ли у сотрудника право из RIGHTS; владельцу можно всё. */
+    public function may(string $right): bool
+    {
+        return $this->isOwner() || $this->{"can_{$right}"};
+    }
+
+    /** @return array<string, bool> */
+    public function rights(): array
+    {
+        return array_combine(self::RIGHTS, array_map($this->may(...), self::RIGHTS));
     }
 
     /** Может ли сотрудник работать в этом магазине. */

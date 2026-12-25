@@ -4,6 +4,7 @@ namespace Tests\Feature\Kassa;
 
 use App\Console\Commands\KassaDemoCommand;
 use App\Models\Kassa\Employee;
+use App\Models\Kassa\Income;
 use App\Models\Kassa\Product;
 use App\Models\Kassa\Sale;
 use App\Models\Kassa\Store;
@@ -13,6 +14,7 @@ use App\Support\Kassa\Clock;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Console\Kernel as ConsoleKernel;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -247,6 +249,108 @@ class KassaApiTest extends TestCase
 
         $this->getJson('/api/kassa/journal?q=Нигора')->assertOk()
             ->assertJsonPath('total', 1)->assertJsonPath('entries.0.number', $sale['number']);
+    }
+
+    public function test_journal_pages_go_past_two_hundred_entries_without_gaps(): void
+    {
+        $p = $this->product(['stock' => 1000]);
+        $this->loginAs($this->seller, '2222');
+        $at = CarbonImmutable::parse('2026-11-03 10:00:00');
+        $row = ['store_id' => Store::current()->id, 'employee_id' => $this->seller->id];
+        for ($i = 0; $i < 210; $i++) {
+            // чеки, приходы и пересчёты вперемежку, часть — в одну и ту же секунду
+            $time = ['created_at' => $at->addSeconds(intdiv($i, 2)), 'updated_at' => $at];
+            match ($i % 3) {
+                0 => DB::table('kassa_sales')->insert($row + $time + ['number' => 1001 + $i, 'payment' => 'card', 'total' => 1000, 'cost_total' => 500]),
+                1 => DB::table('kassa_incomes')->insert($row + $time + ['number' => 1 + $i, 'total' => 700]),
+                2 => DB::table('kassa_audits')->insert($row + $time + ['number' => 1 + $i]),
+            };
+        }
+
+        $seen = [];
+        foreach ([0, 80, 160, 240] as $offset) {
+            $res = $this->getJson("/api/kassa/journal?limit=80&offset={$offset}")->assertOk()->assertJsonPath('total', 210);
+            $seen = [...$seen, ...array_map(fn ($e) => $e['created_at'].'|'.$e['type'].$e['id'], $res->json('entries'))];
+        }
+        $this->assertCount(210, $seen);
+        $this->assertCount(210, array_unique($seen));
+        $times = array_map(fn ($s) => explode('|', $s)[0], $seen);
+        $sorted = $times;
+        rsort($sorted);
+        $this->assertSame($sorted, $times);
+
+        $this->getJson('/api/kassa/journal?offset=100000000')->assertUnprocessable()->assertJsonValidationErrors('offset');
+    }
+
+    public function test_journal_page_loads_only_its_own_records(): void
+    {
+        $p = $this->product(['stock' => 100]);
+        $this->loginAs($this->seller, '2222');
+        for ($i = 0; $i < 12; $i++) {
+            $this->sell([['product_id' => $p->id, 'qty' => 1]])->assertCreated();
+        }
+
+        $loaded = 0;
+        Sale::retrieved(function () use (&$loaded) {
+            $loaded++;
+        });
+        $this->getJson('/api/kassa/journal?limit=2&offset=10')->assertOk()->assertJsonCount(2, 'entries');
+        $this->assertSame(2, $loaded);
+    }
+
+    public function test_journal_search_treats_wildcards_as_text_and_ignores_case(): void
+    {
+        $p = $this->product(['name' => 'Чехол 100% кожа', 'stock' => 20]);
+        $q = $this->product(['name' => 'Кабель USB_C', 'stock' => 20]);
+        $this->loginAs($this->seller, '2222');
+        $this->sell([['product_id' => $p->id, 'qty' => 1]])->assertCreated();
+        $this->sell([['product_id' => $q->id, 'qty' => 1]], 'card', ['customer' => 'Восклицатель!'])->assertCreated();
+
+        $total = fn (string $text) => $this->getJson('/api/kassa/journal?'.http_build_query(['q' => $text]))->assertOk()->json('total');
+        $this->assertSame(1, $total('100%'));
+        $this->assertSame(1, $total('USB_C'));
+        $this->assertSame(1, $total('тель!'));
+        $this->assertSame(0, $total('%'.'%'));   // раньше находило всё
+        $this->assertSame(0, $total('USB-C'));
+        $this->assertSame(0, $total('Ч_хол'));
+        $this->assertSame(1, $total('чехол'));   // кириллица без учёта регистра
+        $this->assertSame(1, $total('ЧЕХОЛ'));
+        $this->assertSame(2, $total('азиз'));
+        $this->assertSame(1, $total('№1001'));
+    }
+
+    public function test_income_lines_of_one_product_keep_their_own_costs(): void
+    {
+        $p = $this->product(['stock' => 0, 'buy_price' => 9000]);
+        $this->loginAs($this->owner, '1111');
+
+        $this->postJson('/api/kassa/incomes', ['items' => [
+            ['product_id' => $p->id, 'qty' => 10, 'cost' => 10000],
+            ['product_id' => $p->id, 'qty' => 5, 'cost' => 12000],
+            ['product_id' => $p->id, 'qty' => 2, 'cost' => 12000],
+            ['product_id' => $p->id, 'qty' => 1, 'cost' => 0], // подарок поставщика цену не меняет
+        ]])->assertCreated()
+            ->assertJsonPath('income.total', 10 * 10000 + 7 * 12000)
+            ->assertJsonPath('income.units', 18)
+            ->assertJsonPath('income.items.0.cost', 10000)
+            ->assertJsonPath('income.items.1.qty', 7)
+            ->assertJsonPath('income.items.1.cost', 12000)
+            ->assertJsonPath('products.0.stock', 18)
+            ->assertJsonPath('products.0.buy_price', 12000);
+    }
+
+    public function test_huge_sums_and_stocks_are_rejected_instead_of_overflowing(): void
+    {
+        $p = $this->product(['stock' => 999990]);
+        $products = [$p, ...array_map(fn () => $this->product(['stock' => 0]), range(1, 99))];
+        $this->loginAs($this->owner, '1111');
+
+        $this->postJson('/api/kassa/incomes', ['items' => array_map(fn ($x) => ['product_id' => $x->id, 'qty' => 1000000, 'cost' => 100000000000], array_slice($products, 1))])
+            ->assertUnprocessable()->assertJsonPath('errors.items.0', 'Сумма слишком большая — проверьте количество и цены');
+        $this->postJson('/api/kassa/incomes', ['items' => [['product_id' => $p->id, 'qty' => 11, 'cost' => 100]]])
+            ->assertUnprocessable()->assertJsonPath('errors.items.0', "Остаток «{$p->name}» станет больше 1 000 000 шт — проверьте количество");
+        $this->assertSame(999990, $p->fresh()->stock);
+        $this->assertSame(0, Income::count());
     }
 
     public function test_seller_cannot_manage_staff_store_or_delete_products(): void

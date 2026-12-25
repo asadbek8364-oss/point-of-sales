@@ -26,7 +26,7 @@ class KassaDemoService
     /** Таблицы с данными магазина: позиции раньше документов (внешние ключи). */
     private const DATA_TABLES = [
         'kassa_audit_items', 'kassa_audits', 'kassa_income_items', 'kassa_incomes', 'kassa_return_items',
-        'kassa_returns', 'kassa_sale_items', 'kassa_sales', 'kassa_products',
+        'kassa_returns', 'kassa_sale_items', 'kassa_sales', 'kassa_products', 'kassa_product_changes',
     ];
 
     // [категория, название, закупка, розница, остаток, мин. остаток, популярность]

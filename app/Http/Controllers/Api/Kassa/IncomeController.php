@@ -31,7 +31,8 @@ class IncomeController extends KassaController
             'items' => 'required|array|min:1|max:200',
             'items.*.product_id' => 'required|integer',
             'items.*.qty' => 'required|integer|min:1|max:1000000',
-            'items.*.cost' => 'required|integer|min:0|max:100000000000',
+            // кто не видит закупочные цены, принимает товар по текущей
+            'items.*.cost' => $this->me($request)->may('costs') ? 'required|integer|min:0|max:100000000000' : 'exclude',
         ]);
 
         [$income, $products] = $kassa->receive($this->me($request), $data['supplier'] ?? null, $data['items']);

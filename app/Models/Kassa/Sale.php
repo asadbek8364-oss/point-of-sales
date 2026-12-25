@@ -36,13 +36,26 @@ class Sale extends Model
         return $this->hasMany(SaleItem::class, 'sale_id');
     }
 
+    /** Позиции офлайн-чека, которых при синхронизации не хватило на складе. */
+    public function shortItems()
+    {
+        return $this->items()->where('shortage', '>', 0);
+    }
+
+    /** Сколько штук расхождения ещё не закрыто возвратами. */
+    public function openShortage(): int
+    {
+        return (int) $this->shortItems->sum(fn (SaleItem $i) => $i->openShortage());
+    }
+
     public function refunds()
     {
         return $this->hasMany(Refund::class, 'sale_id');
     }
 
+    /** Кто провёл документ — даже если сейчас этот сотрудник работает в другом магазине. */
     public function employee()
     {
-        return $this->belongsTo(Employee::class, 'employee_id');
+        return $this->belongsTo(Employee::class, 'employee_id')->withoutGlobalScopes();
     }
 }
