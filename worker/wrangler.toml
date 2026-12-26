@@ -1,0 +1,59 @@
+# «Касса и склад» — версия для Cloudflare Workers + D1. Установка по шагам: README.md в этой папке.
+name = "kassa"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Приложение общее для обеих версий и лежит в public/kassa — перед запуском и деплоем оно копируется в dist.
+[build]
+command = "node scripts/build-client.mjs"
+watch_dir = "../public/kassa"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+html_handling = "none" # без перенаправлений: иначе приложение не откроется без интернета
+
+# База D1. Создайте её командой `npx wrangler d1 create kassa --location eeur`
+# и вставьте выданный database_id вместо нулей.
+[[d1_databases]]
+binding = "DB"
+database_name = "kassa"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+# Настройки — с теми же именами, что в .env обычной версии.
+# Код установки сюда не пишите, это секрет: npx wrangler secret put KASSA_SETUP_CODE
+[vars]
+APP_ENV = "production"
+KASSA_TIMEZONE = "Asia/Tashkent"  # часовой пояс магазина: «сегодня», дни и часы в отчётах
+KASSA_TOKEN_TTL_DAYS = "30"       # сколько дней без входа помнить сотрудника на устройстве
+KASSA_DEMO_ENABLED = "false"      # демо-магазин; при APP_ENV = "production" не работает никогда
+
+# Ограничение частоты запросов в минуту: первые три — с одного адреса, последнее — с одного устройства.
+[[ratelimits]]
+name = "LIMIT_PUBLIC"
+namespace_id = "7301"
+simple = { limit = 60, period = 60 }
+
+[[ratelimits]]
+name = "LIMIT_SETUP"
+namespace_id = "7302"
+simple = { limit = 5, period = 60 }
+
+[[ratelimits]]
+name = "LIMIT_LOGIN"
+namespace_id = "7303"
+simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "LIMIT_API"
+namespace_id = "7304"
+simple = { limit = 300, period = 60 }
+
+# Запускать Worker рядом с базой: на один запрос приходится два-три обращения к ней.
+# Варшава — пара к базе, созданной с --location eeur; для другого места базы укажите ближайший к ней регион.
+[placement]
+region = "gcp:europe-central2"
+
+[observability]
+enabled = true

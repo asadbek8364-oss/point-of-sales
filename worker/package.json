@@ -1,0 +1,25 @@
+{
+  "name": "kassa-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "«Касса и склад» — версия сервера для Cloudflare Workers + D1",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "build:client": "node scripts/build-client.mjs",
+    "dev": "wrangler dev",
+    "db:local": "wrangler d1 migrations apply DB --local",
+    "db:remote": "wrangler d1 migrations apply DB --remote",
+    "check": "wrangler deploy --dry-run --outdir .wrangler/check",
+    "deploy": "wrangler deploy",
+    "test": "vitest run",
+    "parity": "node test/parity.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
+  }
+}

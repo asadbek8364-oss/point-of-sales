@@ -2503,13 +2503,13 @@
     if (!o.setup_ready) {
       return html`<section class="auth">
         <div class="auth-head"><span class="auth-logo">${ic('store', 'i-lg')}</span><div><h2>Установка закрыта</h2><p class="sec-sub">Касса ещё не настроена, но мастер первого запуска на этом сервере выключен.</p></div></div>
-        <section class="card"><p class="sec-sub">Администратору: задайте код установки в файле <span class="mono">.env</span> на сервере — строку <span class="mono">KASSA_SETUP_CODE=…</span> — и обновите эту страницу. Код понадобится один раз, при создании магазина.</p><button class="btn" data-act="authRetry">Обновить</button></section>
+        <section class="card"><p class="sec-sub">Администратору: ${o.setup_hint || html`задайте код установки в файле <span class="mono">.env</span> на сервере — строку <span class="mono">KASSA_SETUP_CODE=…</span>`} — и обновите эту страницу. Код понадобится один раз, при создании магазина.</p><button class="btn" data-act="authRetry">Обновить</button></section>
       </section>`;
     }
     return html`<section class="auth">
       <div class="auth-head"><span class="auth-logo">${ic('store', 'i-lg')}</span><div><h2>Первая настройка</h2><p class="sec-sub">Создайте магазин и владельца. Продавцов владелец добавит потом.</p></div></div>
       <form class="card" data-submit="setup" novalidate>
-        ${o.setup_code_required ? html`<div class="field"><label for="su-code">Код установки</label><input class="input mono" id="su-code" name="setup_code" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="KASSA_SETUP_CODE из .env"><span class="hint">Его задаёт администратор в файле .env на сервере. Нужен один раз.</span></div>` : ''}
+        ${o.setup_code_required ? html`<div class="field"><label for="su-code">Код установки</label><input class="input mono" id="su-code" name="setup_code" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${o.setup_hint ? 'KASSA_SETUP_CODE' : 'KASSA_SETUP_CODE из .env'}"><span class="hint">Его задаёт администратор ${o.setup_hint ? 'секретом Worker' : 'в файле .env на сервере'}. Нужен один раз.</span></div>` : ''}
         <div class="field"><label for="su-store">Название магазина</label><input class="input" id="su-store" name="store_name" maxlength="60" autocomplete="off" placeholder="Например, Mobi Aksessuar"></div>
         <div class="field"><label for="su-owner">Имя владельца</label><input class="input" id="su-owner" name="owner_name" maxlength="60" autocomplete="off" placeholder="Имя и фамилия"></div>
         <div class="field-grid">
